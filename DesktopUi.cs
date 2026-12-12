@@ -66,7 +66,11 @@ namespace Famy {
             if(box.SelectedIndex<0&&box.Items.Count>0)box.SelectedIndex=0;
             return box;
         }
-        public static CheckBox Check(string label,bool value=false) {return new CheckBox {IsChecked=value,Content=Text(label,14)};}
+        public static CheckBox Check(string label,bool value=false) {
+            var check=new CheckBox {IsChecked=value,Content=Text(label,14)};
+            AutomationProperties.SetName(check,label);
+            return check;
+        }
         public static Border Card(UIElement child,double padding=18) {
             return new Border {Child=child,Padding=new Thickness(padding),CornerRadius=new CornerRadius(11),
                 Background=Tone("Surface"),BorderBrush=Tone("Border"),BorderThickness=new Thickness(1)};
@@ -93,11 +97,21 @@ namespace Famy {
             using(var memory=new MemoryStream(bytes,false)){
                 var bitmap=new BitmapImage();
                 bitmap.BeginInit();bitmap.CacheOption=BitmapCacheOption.OnLoad;bitmap.StreamSource=memory;
-                if(width>0)bitmap.DecodePixelWidth=width;
+                if(width>0) {
+                    using(var header=new MemoryStream(bytes,false))
+                    using(var size=System.Drawing.Image.FromStream(header)) {
+                        if(size.Width>=size.Height&&size.Width>width)bitmap.DecodePixelWidth=width;
+                        else if(size.Height>width)bitmap.DecodePixelHeight=width;
+                    }
+                }
                 bitmap.EndInit();bitmap.Freeze();return bitmap;
             }
         }
-        public static BitmapSource ImageFile(string file,int width=0) {return Decode(File.ReadAllBytes(file),width);}
+        public static BitmapSource ImageFile(string file,int width=720) {
+            Local.CheckFolder(Path.GetDirectoryName(file));
+            if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0)throw new IOException();
+            return Decode(Pictures.Load(file).Bytes,width);
+        }
         public static Image Image(BitmapSource source,Stretch stretch=Stretch.Uniform) {
             var image=new Image {Source=source,Stretch=stretch,SnapsToDevicePixels=true};
             RenderOptions.SetBitmapScalingMode(image,BitmapScalingMode.HighQuality);return image;
@@ -107,11 +121,14 @@ namespace Famy {
                 WindowStartupLocation=WindowStartupLocation.CenterOwner,ShowInTaskbar=false,ResizeMode=ResizeMode.NoResize,
                 WindowStyle=WindowStyle.None,Background=Tone("Background"),Foreground=Tone("Text"),
                 FontFamily=(FontFamily)Application.Current.Resources["UiFont"],UseLayoutRounding=true};
+            var booth=owner as Booth;
+            if(booth!=null)booth.WatchActivity(dialog);
+            dialog.MaxWidth=Math.Max(320,owner.ActualWidth);
             var area=new DockPanel {Margin=new Thickness(19)};
             var top=new DockPanel {Margin=new Thickness(0,0,0,13)};
             var close=Symbol(L.Get("Fermer"),"close",()=>dialog.DialogResult=false);DockPanel.SetDock(close,Dock.Right);
             top.Children.Add(close);top.Children.Add(Text(title,22,true));
-            DockPanel.SetDock(top,Dock.Top);area.Children.Add(top);area.Children.Add(content);
+            DockPanel.SetDock(top,Dock.Top);area.Children.Add(top);area.Children.Add(content is StackPanel?(UIElement)Scroll(content):content);
             var frame=Card(area,0);frame.BorderBrush=Tone("Focus");frame.Background=Tone("Background");
             dialog.Content=frame;
             dialog.PreviewKeyDown+=(s,e)=>{if(e.Key==Key.Escape){dialog.Close();e.Handled=true;}};

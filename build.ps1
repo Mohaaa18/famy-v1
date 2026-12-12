@@ -26,13 +26,20 @@ try {
         ForEach-Object { Join-Path $root $_ }
     $theme = Join-Path $root 'Theme.xaml'
     $app = Join-Path $portable 'FAMY AI.exe'
-    & $compiler @common "/out:$app" "/resource:$theme,Famy.Theme" /r:System.Net.Http.dll /r:System.Web.Extensions.dll /r:System.Security.dll /r:System.Xaml.dll /r:System.Xml.dll @wpfRefs @appSources
+    & $compiler @common "/out:$app" "/resource:$theme,Famy.Theme" /r:System.Net.Http.dll /r:System.Runtime.Serialization.dll /r:System.Web.Extensions.dll /r:System.Security.dll /r:System.Xaml.dll /r:System.Xml.dll @wpfRefs @appSources
     if ($LASTEXITCODE -ne 0) { throw 'FAMY AI compilation failed.' }
 
     $catalogue = Join-Path $root 'modes.json'
     Copy-Item -LiteralPath $catalogue,(Join-Path $root 'FAMY AI.exe.config') -Destination $portable
     $styles = Get-Content -LiteralPath $catalogue -Raw -Encoding UTF8 | ConvertFrom-Json
+    if ($styles.Count -ne 24 -or @($styles.id | Sort-Object -Unique).Count -ne 24 -or @($styles.prompt | Sort-Object -Unique).Count -ne 24) {
+        throw 'Expected 24 distinct styles and prompts.'
+    }
     foreach ($style in $styles) {
+        foreach ($field in 'name','nameEn','summary','summaryEn','category','prompt','id') {
+            if ([string]::IsNullOrWhiteSpace($style.$field)) { throw "Missing catalogue field $field." }
+        }
+        if ($style.image -cne "illustrations/$($style.id).jpg") { throw 'Unexpected illustration path.' }
         if ($style.image -cnotmatch '^illustrations/[a-z0-9-]+\.jpg$') { throw "Invalid demo image path for $($style.id)." }
         Copy-Item -LiteralPath (Join-Path $root $style.image) -Destination (Join-Path $portable 'illustrations')
     }
@@ -52,7 +59,23 @@ try {
         try { $null = $publishLock.WaitOne() }
         catch [Threading.AbandonedMutexException] {}
         try {
-            if (Test-Path -LiteralPath $published) { [IO.Directory]::Move($published,$previous) }
+            if (Test-Path -LiteralPath $published) {
+                function Assert-PackagedTree([string]$ExistingFolder, [string]$NewFolder) {
+                    if ((Get-Item -LiteralPath $ExistingFolder -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+                        throw 'A linked directory was found in the previous portable build.'
+                    }
+                    foreach ($entry in Get-ChildItem -LiteralPath $ExistingFolder -Force) {
+                        $next = Join-Path $NewFolder $entry.Name
+                        if ($entry.PSIsContainer -and [IO.Directory]::Exists($next)) {
+                            Assert-PackagedTree $entry.FullName $next
+                        } elseif ($entry.PSIsContainer -or ![IO.File]::Exists($next) -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                            throw 'Extra files found in the previous portable build. Keep personal files outside the build folder.'
+                        }
+                    }
+                }
+                Assert-PackagedTree $published $portable
+                [IO.Directory]::Move($published,$previous)
+            }
             try {
                 [IO.Directory]::Move($portable,$published)
                 try {

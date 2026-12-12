@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Collections.Generic;
 using System.Drawing;
 using System.IO;
 using System.IO.Compression;
@@ -95,8 +96,25 @@ static class Setup {
                 string path=Path.GetFullPath(Path.Combine(prefix,entry.FullName));
                 if(!path.StartsWith(prefix,StringComparison.OrdinalIgnoreCase))throw L.Known(new IOException(L.Get("Archive invalide.")));
                 Directory.CreateDirectory(Path.GetDirectoryName(path));
-                entry.ExtractToFile(path,true);
+                entry.ExtractToFile(path,false);
             }
+        }
+    }
+    static void CheckApplication(string folder) {
+        var owned=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using(var source=Assembly.GetExecutingAssembly().GetManifestResourceStream("Payload"))
+        using(var zip=new ZipArchive(source,ZipArchiveMode.Read))
+            foreach(var entry in zip.Entries)owned.Add(entry.FullName.Replace('/','\\'));
+        CheckContents(folder,"",owned);
+    }
+    static void CheckContents(string path,string prefix,HashSet<string> owned) {
+        const string message="Le dossier Application contient des éléments inconnus ou liés. Conservez vos fichiers personnels séparément avant de continuer.";
+        if((File.GetAttributes(path)&FileAttributes.ReparsePoint)!=0)throw L.Known(new IOException(L.Get(message)));
+        foreach(var file in new DirectoryInfo(path).EnumerateFileSystemInfos()) {
+            if((file.Attributes&FileAttributes.ReparsePoint)!=0)throw L.Known(new IOException(L.Get(message)));
+            if(file is DirectoryInfo&&prefix==""&&file.Name=="illustrations")
+                CheckContents(file.FullName,"illustrations\\",owned);
+            else if(file is DirectoryInfo||!owned.Contains(prefix+file.Name))throw L.Known(new IOException(L.Get(message)));
         }
     }
     static void ReplaceApplication(string home,string folder) {
@@ -105,7 +123,7 @@ static class Setup {
         string backup=staged+"-previous";
         try {
             Extract(staged);
-            if(Directory.Exists(folder))Directory.Move(folder,backup);
+            if(Directory.Exists(folder)){CheckApplication(folder);Directory.Move(folder,backup);}
             try{Directory.Move(staged,folder);}
             catch{if(Directory.Exists(backup))Directory.Move(backup,folder);throw;}
         }finally{if(Directory.Exists(staged))Directory.Delete(staged,true);}
@@ -153,7 +171,7 @@ static class Setup {
         if(!Ask(null,L.Get("Désinstaller FAMY AI ? Vos paramètres et photos locales seront conservés.")))return;
         try{
             if(Process.GetProcessesByName("FAMY AI").Length>0)throw L.Known(new IOException(L.Get("Fermez FAMY AI avant de le désinstaller.")));
-            if(Directory.Exists(AppFolder))Directory.Delete(AppFolder,true);
+            if(Directory.Exists(AppFolder)){CheckApplication(AppFolder);Directory.Delete(AppFolder,true);}
             File.Delete(Shortcut);
             string desktopShortcut = DesktopShortcut;
             if (File.Exists(desktopShortcut)) File.Delete(desktopShortcut);

@@ -19,8 +19,12 @@ namespace Famy {
     static class Program {
         [STAThread]
         static int Main(string[] args) {
-            if(!(args.Length==2&&(args[0]=="--core-test"||args[0]=="--virtual-print-test"||args[0]=="--verify")))
-                L.Load(Local.Root);
+            Local.IsTest=args.Length==2&&(args[0]=="--core-test"||args[0]=="--virtual-print-test"||args[0]=="--verify");
+            if(!Local.IsTest)L.Load(Local.Root);
+            else {
+                if(!Validation.Prepare(args[0],args[1]))return 2;
+                Router.Client=new System.Net.Http.HttpClient(Validation.Blocker){BaseAddress=new Uri("https://openrouter.ai/api/v1/")};
+            }
             if(args.Length==2&&(args[0]=="--openrouter-probe"||args[0]=="--openrouter-probe-anonymous"))
                 return OpenRouterProbe(args[1],args[0].EndsWith("-anonymous",StringComparison.Ordinal));
             if(args.Length==2&&args[0]=="--core-test")return Validation.Core(args[1]);
@@ -33,13 +37,16 @@ namespace Famy {
                 bool first;
                 using(var mutex=new Mutex(true,"Local\\FAMY.AI.Booth",out first)) {
                     if(!first)return 0;
-                    return application.Run(new Booth());
+                    Directory.CreateDirectory(Local.Root);
+                    Local.CheckFolder(Local.Root);
+                    using(var lease=new FileStream(Path.Combine(Local.Root,"booth.lock"),FileMode.OpenOrCreate,FileAccess.ReadWrite,FileShare.None))
+                        return application.Run(new Booth());
                 }
             } catch(Exception error) {
                 if(args.Length==2&&(args[0]=="--verify"||args[0]=="--core-test")){
-                    Directory.CreateDirectory(args[1]);File.WriteAllText(Path.Combine(args[1],"startup-error.log"),error.ToString());return 1;
+                    Directory.CreateDirectory(args[1]);File.WriteAllText(Path.Combine(args[1],"startup-error.log"),error.GetType().Name);return 1;
                 }
-                MessageBox.Show(L.Get("FAMY AI n’a pas pu démarrer. Vérifiez le dossier de données et les droits du compte Windows."),"FAMY AI");
+                MessageBox.Show(L.Message(error,"FAMY AI n’a pas pu démarrer. Vérifiez le dossier de données et les droits du compte Windows."),"FAMY AI");
                 return 1;
             }
         }
@@ -68,7 +75,6 @@ namespace Famy {
         const string RoyalStyleId="prince";
         const string OperationFailed="L’opération a échoué. Vérifiez le fichier, les réglages ou l’imprimante et réessayez.";
         enum RoyalRole { Automatic, Prince, Princess }
-        enum Audience { Unspecified, Adults, IncludesMinor }
 
         Settings settings;
         readonly List<Style> styles;
@@ -79,9 +85,20 @@ namespace Famy {
         Generation result;
         Style selected;
         RoyalRole royalRole;
-        Audience generationAudience;
-        bool generationAuthorized;
+        DateTime since=DateTime.UtcNow;
+        readonly Stopwatch idle=Stopwatch.StartNew();
+        bool warned,closed,browsing;
+        bool Pick(Microsoft.Win32.FileDialog picker) {
+            DateTime stamp=since;
+            browsing=true;
+            try {return picker.ShowDialog(this)==true&&stamp==since&&!closed;}
+            catch(Exception){Notify(L.Get("Impossible d’ouvrir le sélecteur Windows. Vérifiez le dossier."),true);return false;}
+            finally {browsing=false;}
+        }
+        readonly SemaphoreSlim historyGate=new SemaphoreSlim(1);
+        readonly Dictionary<Entry,TextBlock> costs=new Dictionary<Entry,TextBlock>();
         readonly Func<string> readGenerationKey;
+        Action<Photo> retainPhoto=Local.Keep;
         readonly Grid root=new Grid();
         readonly ContentControl host=new ContentControl {HorizontalContentAlignment=HorizontalAlignment.Stretch,VerticalContentAlignment=VerticalAlignment.Stretch};
         readonly TextBlock notice=Ui.Text(""),route=Ui.Text("",13,true,"Muted");
@@ -98,14 +115,12 @@ namespace Famy {
         Action refreshHome;
         public Booth(bool verification=false,Func<string> readGenerationKey=null) {
             this.readGenerationKey=readGenerationKey??(()=>Local.Key);
-            Directory.CreateDirectory(Local.Photos);
-            settings=LoadData("settings.json",new Settings());
-            history=LoadData("history.json",new List<Entry>());
+            settings=Local.LoadSettings();
+            history=Local.Read("history.json",new List<Entry>(),items=>items.All(e=>e!=null&&
+                e.State!=null&&e.Style!=null&&e.Model!=null&&e.Date!=null)).Take(300).ToList();
             inbox=new CaptureInbox();
-            styles=Local.Json.Deserialize<List<Style>>(File.ReadAllText(Path.Combine(Local.Assets,"modes.json")));
-            if(styles==null||styles.Count==0||styles.Any(style=>style==null||string.IsNullOrWhiteSpace(style.id))||
-                styles.Select(style=>style.id).Distinct(StringComparer.OrdinalIgnoreCase).Count()!=styles.Count)
-                throw L.Known(new IOException(L.Get("Catalogue invalide.")));
+            noticeText=Local.Warning;
+            styles=Local.Catalogue();
             Title="FAMY AI";Width=1280;Height=830;MinWidth=460;MinHeight=330;WindowStyle=WindowStyle.None;
             WindowStartupLocation=WindowStartupLocation.CenterScreen;Background=Ui.Tone("Background");Foreground=Ui.Tone("Text");
             FontFamily=(FontFamily)Application.Current.Resources["UiFont"];FontSize=14;UseLayoutRounding=true;SnapsToDevicePixels=true;
@@ -146,8 +161,9 @@ namespace Famy {
             Grid.SetRow(footer,2);root.Children.Add(footer);Content=root;
             SizeChanged+=(s,e)=>route.Visibility=ActualWidth>=780?Visibility.Visible:Visibility.Collapsed;
             Closing+=CloseRequested;
-            Closed+=(s,e)=>monitor.Stop();
-            monitor.Tick+=async(s,e)=>await Scan();
+            Closed+=(s,e)=>{closed=true;monitor.Stop();};
+            WatchActivity(this);
+            monitor.Tick+=async(s,e)=>{CheckIdle(idle.Elapsed.TotalSeconds);await Scan();};
             Router.Initialize();
             if(!verification)monitor.Start();
             ApplyKiosk();
@@ -155,21 +171,35 @@ namespace Famy {
             ShowHome();
             if(noticeText.Length>0)Notify(noticeText,true);
         }
-        T LoadData<T>(string file,T fallback) {
-            try{return Local.Read(file,fallback);}
-            catch(Exception error) {
-                if(!(error is IOException||error is ArgumentException||error is InvalidOperationException))throw;
-                noticeText=L.Format("Lecture impossible de {0}. Les valeurs par défaut sont utilisées pour cette ouverture.",file);
-                return fallback;
+        internal void WatchActivity(Window window) {
+            window.PreviewKeyDown+=(s,e)=>Activity();
+            window.PreviewMouseDown+=(s,e)=>Activity();
+            window.PreviewMouseWheel+=(s,e)=>Activity();
+            window.PreviewTouchDown+=(s,e)=>Activity();
+            window.PreviewMouseMove+=(s,e)=>{if(e.LeftButton==MouseButtonState.Pressed)Activity();};
+        }
+        void Activity() {
+            idle.Restart();
+            if(warned){warned=false;Notify("");}
+        }
+        void CheckIdle(double seconds) {
+            if(!settings.Kiosk||busy||(original==null&&!operatorOpen&&OwnedWindows.Count==0))return;
+            int left=settings.IdleSeconds-(int)seconds;
+            if(left<=0) {
+                foreach(Window dialog in OwnedWindows.Cast<Window>().ToArray())dialog.Close();
+                EndSession();
+            } else if(left<=15) {
+                warned=true;
+                Notify(L.Format("Fin de session dans {0} s. Touchez l’écran pour continuer.",left));
             }
         }
+        void ResetBoundary() {
+            since=DateTime.UtcNow;
+            queued=0;
+            Activity();
+        }
         void SetKeyStatus() {
-            if(Local.HasEnvironmentKey){apiState="Clé fournie par l’environnement";return;}
-            apiState="Clé non configurée";
-            if(!Local.HasKey)return;
-            try {var saved=Local.Key;apiState=saved.Length>0?"Clé enregistrée":"Clé non configurée";}
-            catch(IOException) {apiState="Clé enregistrée illisible";}
-            catch(UnauthorizedAccessException) {apiState="Accès à la clé refusé par Windows";}
+            apiState=Local.HasEnvironmentKey?"Clé fournie par l’environnement":Local.HasSavedKey?"Clé enregistrée":"Clé non configurée";
         }
         void ApplyKiosk() {
             minimize.Visibility=settings.Kiosk?Visibility.Collapsed:Visibility.Visible;
@@ -181,29 +211,49 @@ namespace Famy {
         void CloseRequested(object sender,CancelEventArgs args) {
             if(busy) {
                 args.Cancel=true;
-                if(generationCancel!=null&&Ui.Confirm(this,L.Get("Annuler la demande ?"),L.Get("Une demande déjà reçue par OpenRouter peut être facturée."),L.Get("Annuler la demande")))
-                    generationCancel.Cancel();
+                CancelRequest();
                 return;
             }
             if(settings.Kiosk&&!operatorOpen) {args.Cancel=true;Notify(L.Get("Ouvrez les paramètres opérateur pour fermer FAMY AI."),true);}
         }
+        void CancelRequest() {
+            var active=generationCancel;
+            if(active!=null&&!active.IsCancellationRequested&&(settings.Simulation||
+                Ui.Confirm(this,L.Get("Annuler la demande ?"),L.Get("Une demande déjà reçue par OpenRouter peut être facturée."),L.Get("Annuler la demande"))))
+                if(active==generationCancel)active.Cancel();
+        }
         void Notify(string message,bool error=false) {
             noticeText=message;notice.Text=message;notice.Foreground=error?Ui.Color("#FFD0C3"):Ui.Tone("Muted");
+            System.Windows.Automation.AutomationProperties.SetName(notice,message);
         }
         async Task Work(string label,Func<Task> action,bool useHostLock=true) {
-            if(busy)return;
-            busy=true;openOperator.IsEnabled=false;
+            if(busy||closed)return;
+            Activity();busy=true;openOperator.IsEnabled=false;
             if(useHostLock)host.IsEnabled=false;
             Notify(label);
             try {await action();}
-            catch(OperationCanceledException) {Notify(L.Get("Demande annulée. Si elle a été envoyée, vérifiez l’activité OpenRouter avant de relancer."));}
+            catch(OperationCanceledException) {
+                Notify(L.Get(settings.Simulation?"Annulé":"Demande annulée. Si elle a été envoyée, vérifiez l’activité OpenRouter avant de relancer."));
+            }
             catch(InvalidDataException error) {Notify(L.Message(error,OperationFailed),true);}
-            catch(IOException error) {Notify(L.Message(error,OperationFailed),true);}
+            catch(IOException error) {
+                string message=L.Message(error,OperationFailed);
+                if(settings.Kiosk&&!operatorOpen&&(error is RouterError||message.StartsWith("DPAPI")||message.StartsWith("HTTP")||
+                    message.Contains("HRESULT")||message.Contains("Winsock")||message.Contains("TIMEOUT")))
+                    message=L.Get("Service indisponible. Contactez l’opérateur avant de réessayer.");
+                Notify(message,true);
+            }
             catch(UnauthorizedAccessException) {Notify(L.Get("Accès refusé par Windows. Vérifiez les permissions du fichier ou du dossier."),true);}
             catch(Exception) {Notify(L.Get(OperationFailed),true);}
-            finally {busy=false;openOperator.IsEnabled=true;host.IsEnabled=true;}
+            finally {busy=false;openOperator.IsEnabled=true;host.IsEnabled=true;Activity();}
         }
         DockPanel Page(string name,string title,string subtitle,params FrameworkElement[] actions) {
+            if(operatorOpen&&name!="Paramètres"){
+                ReleaseOperator();
+                Notify("");
+                if(original==null&&settings.Kiosk)ResetBoundary();
+            }
+            costs.Clear();
             screen=name;operatorOpen=name=="Paramètres";refreshHome=null;route.Text=L.Get(name);
             var page=new DockPanel {Margin=new Thickness(26,19,26,13),LastChildFill=true};
             var heading=new DockPanel {Margin=new Thickness(0,0,0,15)};
@@ -250,7 +300,7 @@ namespace Famy {
             }
             var glyph=Ui.Icon("camera",42);glyph.HorizontalAlignment=HorizontalAlignment.Center;
             var title=Ui.Text(L.Get("Aucune photo chargée"),21,true);title.TextAlignment=TextAlignment.Center;
-            var body=Ui.Text(L.Get("Importez un JPG, JPEG ou PNG, ou récupérez une capture LumaBooth."),14,false,"Muted");body.TextAlignment=TextAlignment.Center;
+            var body=Ui.Text(L.Get(settings.Kiosk?"Prenez une nouvelle photo avec LumaBooth.":"Importez un JPG, JPEG ou PNG, ou récupérez une capture LumaBooth."),14,false,"Muted");body.TextAlignment=TextAlignment.Center;
             var blank=Ui.Stack(glyph,title,body);blank.VerticalAlignment=VerticalAlignment.Center;blank.HorizontalAlignment=HorizontalAlignment.Center;
             return Ui.Card(blank);
         }
@@ -290,15 +340,16 @@ namespace Famy {
             var shown=Page("Photo",L.Get("Photo originale"),L.Get("Choisissez la photo qui servira à votre transformation."),languageField);
             var actions=new List<FrameworkElement>();
             if(original!=null) {
-                actions.Add(Ui.Text(original.Name,15,true));
+                if(!settings.Kiosk)actions.Add(Ui.Text(original.Name,15,true));
+                if(result!=null)actions.Add(Ui.Button(L.Get("Résultat"),ShowResult,"back"));
                 actions.Add(Ui.Button(L.Get("Choisir un style"),()=>{category="Tous";ShowCatalog();},"next",true,true));
             }
-            actions.Add(Ui.Button(L.Get("Importer une photo"),Import,"folder",original==null,true));
+            if(!settings.Kiosk)actions.Add(Ui.Button(L.Get("Importer une photo"),Import,"folder",original==null,true));
             var latestText=Ui.Text(L.Get("Dernière photo LumaBooth"),14,true);
             var latest=Ui.Button("",Latest,"camera",false,true);
             ((DockPanel)latest.Content).Children.RemoveAt(1);((DockPanel)latest.Content).Children.Add(latestText);
             System.Windows.Automation.AutomationProperties.SetName(latest,L.Get("Dernière photo LumaBooth"));
-            actions.Add(latest);
+            if(!settings.Kiosk||original==null)actions.Add(latest);
             if(original!=null)actions.Add(Ui.Row(Ui.Button(L.Get("Imprimer"),()=>Print(original),"print"),Ui.Button(L.Get("Enregistrer"),()=>Export(original),"save"),Ui.Button(L.Get("Terminer"),EndSession)));
             var apiBadge=Ui.Text("",12,true);
             var watchBadge=Ui.Text("",12,true,"Muted");
@@ -309,45 +360,54 @@ namespace Famy {
             shown.Children.Add(Split(PhotoStage(originalImage),side));
             refreshHome=()=>{
                 latestText.Text=queued>0?L.Format("Ouvrir une capture ({0})",queued):L.Get("Photo LumaBooth");
-                apiBadge.Text=settings.Simulation?L.Get("Simulation locale · 0 USD"):"OpenRouter · "+L.Get(apiState);
+                apiBadge.Text=settings.Simulation?L.Get("Simulation locale · 0 USD"):settings.Kiosk?"OpenRouter":"OpenRouter · "+L.Get(apiState);
                 apiBadge.Foreground=settings.Simulation?Ui.Tone("Focus"):Ui.Tone("Muted");
                 watchBadge.Text=settings.Input.Length==0?L.Get("LumaBooth · dossier non configuré"):"LumaBooth · "+L.Get(watchState.Length==0?"surveillance active":watchState);
             };
             refreshHome();
         }
         async Task Accept(Photo photo) {
+            DateTime stamp=since;
             var bitmap=await Task.Run(()=>Ui.Decode(photo.Bytes));
+            if(closed||stamp!=since)return;
+            Activity();
             original=photo;originalImage=bitmap;result=null;resultImage=null;selected=null;category="Tous";
             ResetPhotoOptions();
             ShowHome();
             Notify(L.Get("Photo chargée. Sélectionnez un style."));
         }
         void EndSession() {
+            if(busy)return;
+            ResetBoundary();
+            Keyboard.ClearFocus();
+            category="Tous";
             original=null;originalImage=null;result=null;resultImage=null;selected=null;
             ResetPhotoOptions();ShowHome();Notify(L.Get("Session terminée."));
         }
         void ResetPhotoOptions() {
             royalRole=RoyalRole.Automatic;
-            generationAudience=Audience.Unspecified;
-            generationAuthorized=false;
         }
         async void Import() {
-            if(busy)return;
+            if(busy||settings.Kiosk&&!operatorOpen)return;
             var picker=new Microsoft.Win32.OpenFileDialog {Filter=L.Get("Photos JPEG et PNG|*.jpg;*.jpeg;*.png"),CheckFileExists=true,Title=L.Get("Importer une photo")};
-            if(picker.ShowDialog(this)!=true)return;
+            if(!Pick(picker))return;
             await Work(L.Get("Lecture de la photo…"),async()=>await Accept(await Task.Run(()=>Pictures.Load(picker.FileName))));
         }
         async void Latest() {
+            if(busy||settings.Kiosk&&original!=null)return;
             string folder=settings.Input;
+            DateTime stamp=since;
+            bool recovery=!settings.Kiosk;
             await Work(L.Get("Recherche de la dernière capture…"),async()=>{
-                var photo=await Task.Run(()=>inbox.Take(folder,true));
-                queued=inbox.Count;
+                var taken=await Task.Run(()=>Tuple.Create(inbox.Take(folder,true,stamp,recovery),inbox.Count));
+                var photo=taken.Item1;queued=taken.Item2;
                 if(photo==null)throw L.Known(new IOException(L.Get("Aucune capture complète et lisible dans ce dossier.")));
                 await Accept(photo);
             });
         }
         async Task Scan() {
-            if(watching)return;
+            if(watching||busy||closed||browsing||OwnedWindows.Count!=0)return;
+            DateTime stamp=since;
             watching=true;
             string folder=settings.Input;
             try {
@@ -356,19 +416,21 @@ namespace Famy {
                     try{await Task.Run(()=>Local.Purge(retention,false));}
                     catch(IOException){Notify(L.Get("Certaines copies locales n’ont pas pu être purgées."),true);}
                 }
-                if(folder.Length==0)return;
-                await Task.Run(()=>inbox.Scan(folder));
-                if(folder!=settings.Input)return;
-                watchState="surveillance active";queued=inbox.Count;
-                if(queued>0&&original==null&&!operatorOpen&&!busy){
+                if(folder.Length==0||stamp!=since||closed)return;
+                int count=await Task.Run(()=>{inbox.Scan(folder,stamp);return inbox.Count;});
+                if(folder!=settings.Input||stamp!=since||closed)return;
+                watchState=inbox.WriteFailed?"File en mémoire uniquement. Vérifiez les droits et l’espace disque.":"surveillance active";
+                queued=count;
+                if(queued>0&&original==null&&!operatorOpen&&!busy&&!browsing&&OwnedWindows.Count==0){
                     await Work(L.Get("Chargement de la capture LumaBooth…"),async()=>{
-                        var photo=await Task.Run(()=>inbox.Take(folder,false));
+                        var photo=await Task.Run(()=>inbox.Take(folder,false,stamp));
                         queued=inbox.Count;
-                        if(photo!=null)await Accept(photo);
+                        if(photo!=null&&stamp==since&&!operatorOpen&&!closed)await Accept(photo);
                     });
                 }
             } catch(IOException) {watchState="dossier inaccessible";}
             catch(UnauthorizedAccessException) {watchState="accès au dossier refusé";}
+            catch(Exception) {watchState="dossier inaccessible";}
             finally {watching=false;if(refreshHome!=null)refreshHome();}
         }
         static Brush CategoryColor(string name) {
@@ -389,16 +451,10 @@ namespace Famy {
             System.Windows.Automation.AutomationProperties.SetName(royal,L.Get("Rôle royal"));
             royal.SelectionChanged+=(s,e)=>royalRole=(RoyalRole)royal.SelectedIndex;
             var actions=new StackPanel();
-            FrameworkElement permission=null;
             Action updateActions=()=>{
-                generate.IsEnabled=selected!=null&&(settings.Simulation||generationAuthorized);
+                generate.IsEnabled=selected!=null;
                 royal.Visibility=selected!=null&&selected.id==RoyalStyleId?Visibility.Visible:Visibility.Collapsed;
-                if(permission!=null)permission.Visibility=selected==null?Visibility.Collapsed:Visibility.Visible;
             };
-            if(!settings.Simulation&&original!=null) {
-                permission=GenerationAuthorization(updateActions);
-                actions.Children.Add(permission);
-            }
             actions.Children.Add(Ui.Row(generate,summary,royal));
             updateActions();
             var bottom=Ui.Card(actions,9);bottom.Margin=new Thickness(0,12,0,0);
@@ -409,12 +465,13 @@ namespace Famy {
             foreach(var style in styles.Where(s=>category=="Tous"||s.category==category)) {
                 BitmapSource example;
                 if(!demos.TryGetValue(style.id,out example)) {
-                    example=Ui.ImageFile(Path.Combine(Local.Assets,style.image));
+                    try {example=Ui.ImageFile(Path.Combine(Local.Assets,style.image));}
+                    catch(Exception){example=null;}
                     demos[style.id]=example;
                 }
                 var art=new Image {Source=example,Stretch=Stretch.UniformToFill,HorizontalAlignment=HorizontalAlignment.Stretch};
                 RenderOptions.SetBitmapScalingMode(art,BitmapScalingMode.HighQuality);
-                var imageFrame=new Border {Child=art,ClipToBounds=true,Height=162,Background=Ui.Tone("Background")};
+                var imageFrame=new Border {Child=example==null?(UIElement)Ui.Icon("camera",42):art,ClipToBounds=true,Height=162,Background=Ui.Tone("Background")};
                 var mark=Ui.Text("●  "+L.Get(style.category),11,true);mark.Foreground=CategoryColor(style.category);
                 var caption=Ui.Text(style.DisplaySummary,12,false,"Muted");
                 var description=Ui.Stack(mark,Ui.Text(style.DisplayName,16,true),caption);description.Margin=new Thickness(11,7,11,0);
@@ -466,7 +523,7 @@ namespace Famy {
         TextBlock ShowGenerating() {
             var page=Page("Génération",L.Get("Transformation en cours"),selected.DisplayName+"  ·  "+(settings.Simulation?L.Get("Simulation locale"):"OpenRouter"));
             var elapsed=Ui.Text("0 s",27,true);
-            var cancel=Ui.Button(L.Get("Annuler"),()=>{if(generationCancel!=null)generationCancel.Cancel();},"close");
+            var cancel=Ui.Button(L.Get("Annuler"),CancelRequest,"close");
             var note=Ui.Text(settings.Simulation?L.Get("Traitement local gratuit."):L.Get("Après l’envoi, l’annulation peut ne pas interrompre le traitement chez le fournisseur."),13,false,"Muted");
             var side=Ui.Card(Ui.Stack(Ui.Text(L.Get("Temps écoulé"),12,false,"Muted"),elapsed,Progress(),note,cancel));
             side.VerticalAlignment=VerticalAlignment.Top;
@@ -479,7 +536,7 @@ namespace Famy {
             string provider=simulate?"":AuthorizedProvider(out requireZdr);
             if(provider==null)return;
             var style=selected;var photo=original;
-            bool success=false;
+            bool success=false,restore=screen=="Résultat"&&result!=null;
             try {
                 await Work(L.Get("Transformation en cours…"),async()=>{
                     using(var cancellation=new CancellationTokenSource()) {
@@ -495,7 +552,7 @@ namespace Famy {
                             string credential=null;
                             if(!simulate) {
                                 string chosen=ResolveModel(style);
-                                if(string.IsNullOrWhiteSpace(chosen))throw L.Known(new IOException(L.Get("Choisissez un modèle dans les paramètres opérateur.")));
+                                if(!Router.ModelId(chosen))throw L.Known(new IOException(L.Get("Choisissez un modèle dans les paramètres opérateur.")));
                                 credential=await Task.Run(()=>ReadGenerationCredential(),cancellation.Token);
                                 if(models.Count==0)models=await Task.Run(()=>Router.Models(credential,cancellation.Token));
                                 cancellation.Token.ThrowIfCancellationRequested();
@@ -504,12 +561,16 @@ namespace Famy {
                             }
                             var generated=await Generate(photo,style,model,provider,requireZdr,cancellation.Token,credential);
                             if(generated.Error!=null)throw L.Known(new IOException(generated.Error));
-                            resultImage=await Task.Run(()=>Ui.Decode(generated.Photo.Bytes));
-                            result=generated;success=true;ShowResult();Notify(simulate?L.Get("Simulation locale terminée. Aucun appel OpenRouter."):L.Get("Transformation terminée."));
+                            result=generated;
+                            try {resultImage=await Task.Run(()=>Ui.Decode(generated.Photo.Bytes));}
+                            catch(Exception){resultImage=null;result.Warnings.Add(L.Get("Aperçu indisponible pour cette image."));}
+                            success=true;ShowResult();
+                            if(result.Warnings.Count>0)Notify(string.Join(" ",result.Warnings),true);
+                            else Notify(simulate?L.Get("Simulation locale terminée. Aucun appel OpenRouter."):L.Get("Transformation terminée."));
                         } finally {pulse.Stop();generationCancel=null;}
                     }
                 },false);
-            } finally {if(!success)ShowCatalog();}
+            } finally {if(!success){if(restore)ShowResult();else ShowCatalog();}}
         }
         string ResolveModel(Style style) {
             string chosen;
@@ -538,7 +599,7 @@ namespace Famy {
         }
         async Task<Generation> Generate(Photo photo,Style style,Model model,string provider,bool requireZdr,CancellationToken cancel,string credentialOverride=null) {
             var timer=Stopwatch.StartNew();
-            int retention=settings.Retention;
+            bool keep=settings.Retention>0&&model!=null;
             string prompt=ResolvePrompt(style);
             var entry=new Entry {Style=style.name,StyleId=style.id,Model=model==null?"Simulation locale":model.Name,Date=DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
                 State="Réussi",Cost=model==null?(decimal?)0:null};
@@ -552,104 +613,118 @@ namespace Famy {
                     using(var tint=Pictures.Render(source,source.Width,source.Height,false,true))
                         return new Photo {Name=L.Get("Portrait simulé"),Bytes=Pictures.Encode(tint)};
                 },cancel);
-                cancel.ThrowIfCancellationRequested();
-                if(retention>0&&model!=null)
-                    await Task.Run(()=>Local.WriteBytes(Path.Combine(Local.Photos,"FAMY-"+Guid.NewGuid().ToString("N")+".jpg"),output.Photo.Bytes));
             } catch(OperationCanceledException){entry.State="Annulé";cancelled=true;}
-            catch(IOException error){
-                if(output.Photo!=null)Notify(L.Get("Résultat disponible. La copie de conservation n’a pas pu être écrite."),true);
-                else {entry.State="Échec";output.Error=L.Message(error,"Impossible de générer ou de lire le résultat.");}
-            } catch(Exception){entry.State="Échec";output.Error=L.Get("Impossible de générer ou de lire le résultat.");}
+            catch(Exception error){
+                entry.State="Échec";
+                output.Error=L.Message(error,"Impossible de générer ou de lire le résultat.");
+            }
+            if(output.Photo==null&&entry.Submitted) {
+                entry.State=cancelled?"Annulation locale · facturation incertaine":"Échec · facturation incertaine";
+                if(!cancelled)output.Error+=" "+L.Get("Facturation incertaine. Vérifiez l’activité OpenRouter avant de relancer.");
+            }
             entry.Seconds=timer.Elapsed.TotalSeconds;
             history.Insert(0,entry);if(history.Count>300)history.RemoveRange(300,history.Count-300);
-            var snapshot=history.ToArray();
-            try {await Task.Run(()=>Local.Write("history.json",snapshot));}
-            catch(IOException){Notify(L.Get("Impossible d’enregistrer l’historique."),true);}
-            catch(UnauthorizedAccessException){Notify(L.Get("Accès refusé à l’historique."),true);}
-            if(cancelled)cancel.ThrowIfCancellationRequested();
+            try {await SaveHistory(false);}
+            catch(Exception){output.Warnings.Add(L.Get("Impossible d’enregistrer l’historique."));}
+            if(cancelled)throw new OperationCanceledException(cancel);
+            if(output.Photo!=null&&model!=null) {
+                if(keep) {
+                    try {await Task.Run(()=>retainPhoto(output.Photo));}
+                    catch(Exception){output.Warnings.Add(L.Get("Résultat disponible. La copie de conservation n’a pas pu être écrite."));}
+                }
+                if(!entry.Cost.HasValue&&entry.GenerationId!=null)
+                    TrackCost(entry,credentialOverride,cancel);
+            }
+            if(output.Error!=null&&output.Warnings.Count>0)output.Error+=" "+string.Join(" ",output.Warnings);
             return output;
         }
+        async Task SaveHistory(bool clear) {
+            await historyGate.WaitAsync();
+            try {
+                var snapshot=clear?new Entry[0]:history.Select(e=>e.Snapshot()).ToArray();
+                await Task.Run(()=>Local.Write("history.json",snapshot));
+                if(clear)history.Clear();
+            } finally {historyGate.Release();}
+        }
+        // Only metadata survives while the optional GET runs. Never re-open a page on completion.
+        async void TrackCost(Entry entry,string credential,CancellationToken cancel) {
+            try {
+                decimal? amount=await Router.LookupCost(entry.GenerationId,credential,cancel);
+                if(closed||!amount.HasValue||!history.Contains(entry))return;
+                entry.Cost=amount;
+                TextBlock label;
+                if(costs.TryGetValue(entry,out label))label.Text=entry.Details;
+                if(operatorOpen)RefreshHistory();
+                await SaveHistory(false);
+            } catch(Exception) {
+                if(!closed&&costs.ContainsKey(entry))Notify(L.Get("Impossible d’enregistrer l’historique."),true);
+            }
+        }
+        TextBlock Details(Entry entry) {
+            var label=Ui.Text(entry.Details,13,false,"Muted");label.Margin=new Thickness(0,0,0,10);
+            costs[entry]=label;
+            return label;
+        }
         void ShowResult() {
-            var page=Page("Résultat",HistoryStyle(result.Entry),L.Get(result.Entry.Model)+"  ·  "+result.Entry.Details);
+            var page=Page("Résultat",HistoryStyle(result.Entry),L.Get(result.Entry.Model));
             var labels=new DockPanel {Margin=new Thickness(0,0,0,8)};
             var after=Ui.Text(L.Get("Après"),13,true);DockPanel.SetDock(after,Dock.Right);labels.Children.Add(after);labels.Children.Add(Ui.Text(L.Get("Avant"),13,true));
             var compare=new DockPanel();DockPanel.SetDock(labels,Dock.Top);compare.Children.Add(labels);
-            compare.Children.Add(Ui.Card(new Comparison(originalImage,resultImage),0));
+            compare.Children.Add(resultImage==null?Ui.Card(Ui.Text(L.Get("Aperçu indisponible pour cette image."))):
+                Ui.Card(new Comparison(originalImage,resultImage),0));
             var useOriginal=Ui.Check(L.Get("Utiliser l’original"));
             var buttons=Ui.Stack(Ui.Button(L.Get("Imprimer"),()=>Print(useOriginal.IsChecked==true?original:result.Photo),"print",true,true),
                 Ui.Button(L.Get("Enregistrer"),()=>Export(useOriginal.IsChecked==true?original:result.Photo),"save",false,true),
-                Ui.Button(L.Get("Régénérer"),async()=>await StartGeneration(),"repeat",false,true),Ui.Button(L.Get("Retour au catalogue"),ShowCatalog,"back",false,true),
+                Ui.Button(L.Get("Régénérer"),async()=>{
+                    selected=styles.Single(style=>style.id==result.Entry.StyleId);
+                    await StartGeneration();
+                },"repeat",false,true),Ui.Button(L.Get("Retour au catalogue"),ShowCatalog,"back",false,true),
                 useOriginal,Ui.Button(L.Get("Terminer la session"),EndSession));
-            if(result.Entry.Model=="Simulation locale")buttons.Children.Insert(0,Ui.Text(L.Get("Simulation locale · 0 USD"),13,true,"Focus"));
+            buttons.Children.Insert(0,Details(result.Entry));
             var aside=Ui.Card(buttons,12);aside.VerticalAlignment=VerticalAlignment.Top;
             page.Children.Add(Split(compare,aside));
         }
-        string SelectedProvider() {
-            if(generationAudience==Audience.Adults)return settings.AdultProvider;
-            return generationAudience==Audience.IncludesMinor?settings.MinorProvider:"";
-        }
         string AuthorizedProvider(out bool requireZdr) {
-            requireZdr=generationAudience!=Audience.Adults;
-            string provider=SelectedProvider();
-            if(original!=null&&generationAuthorized&&!string.IsNullOrWhiteSpace(provider))return provider;
-            Notify(L.Get("Renseignez l’autorisation et vérifiez le fournisseur pour cette photo."),true);
+            requireZdr=settings.RequireZdr;
+            if(Local.ValidProvider(settings.AdultProvider))return settings.AdultProvider;
+            Notify(L.Get("Configurez le fournisseur dans les réglages opérateur."),true);
             return null;
-        }
-        FrameworkElement GenerationAuthorization(Action changed=null) {
-            var selector=Ui.Select(new[]{L.Get("Autorisation pour cette photo"),L.Get("Adultes uniquement, avec leur accord"),L.Get("Mineur présent, autorisation parentale obtenue")});
-            selector.SelectedIndex=(int)generationAudience;
-            System.Windows.Automation.AutomationProperties.SetName(selector,L.Get("Autorisation pour cette photo"));
-            var accept=Ui.Check(L.Get("J’autorise l’envoi et les frais éventuels"),generationAuthorized);
-            System.Windows.Automation.AutomationProperties.SetName(accept,L.Get("Autoriser l’envoi et les frais"));
-            var details=Ui.Text("",12,false,"Muted");
-            Action refresh=()=>{
-                string provider=SelectedProvider();
-                accept.IsEnabled=!string.IsNullOrWhiteSpace(provider);
-                string message=L.Get("La photo et le prompt seront transmis à OpenRouter et à son fournisseur. Chaque demande peut être facturée.");
-                if(generationAudience!=Audience.Unspecified&&!accept.IsEnabled)message=L.Get("Aucun fournisseur validé pour cette autorisation.");
-                if(accept.IsEnabled)message+=" "+L.Format("Fournisseur autorisé · {0}.",provider);
-                if(accept.IsEnabled&&generationAudience==Audience.Adults)message+=" "+L.Get("Il peut conserver la photo.");
-                details.Text=message;
-                if(changed!=null)changed();
-            };
-            selector.SelectionChanged+=(s,e)=>{
-                generationAudience=(Audience)selector.SelectedIndex;
-                generationAuthorized=false;
-                accept.IsChecked=false;
-                refresh();
-            };
-            accept.Checked+=(s,e)=>{generationAuthorized=accept.IsEnabled;if(changed!=null)changed();};
-            accept.Unchecked+=(s,e)=>{generationAuthorized=false;if(changed!=null)changed();};
-            var panel=new StackPanel();
-            panel.Children.Add(details);
-            panel.Children.Add(Ui.Row(selector,accept));
-            refresh();
-            return panel;
         }
         async void Export(Photo photo) {
             if(busy)return;
             string folder=settings.Output.Length>0?settings.Output:Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
             var format=Ui.Select(new[]{"JPG","PNG"});
-            var content=Ui.Stack(Ui.Field(L.Get("Format du fichier"),format));
-            var dialog=Ui.Dialog(this,L.Get("Enregistrer la photo"),content,450,235);
+            var share=Ui.Check(L.Get("Partage · retirer les métadonnées"),true);
+            share.IsEnabled=!settings.Kiosk;
+            var content=Ui.Stack(Ui.Field(L.Get("Format du fichier"),format),share,
+                Ui.Text(L.Get("Sans cette option, une copie au même format conserve les données du fichier source."),12,false,"Muted"));
+            var dialog=Ui.Dialog(this,L.Get("Enregistrer la photo"),content,470,340);
             content.Children.Add(Ui.Row(Ui.Button(L.Get("Continuer"),()=>dialog.DialogResult=true,"save",true),Ui.Button(L.Get("Annuler"),()=>dialog.DialogResult=false)));
             if(dialog.ShowDialog()!=true)return;
             bool png=format.SelectedIndex==1;string extension=png?".png":".jpg";
-            string file=Path.Combine(folder,"FAMY-"+Guid.NewGuid().ToString("N")+extension);
+            bool strip=share.IsChecked==true;
+            string file;
+            try {file=Path.Combine(folder,"FAMY-"+Guid.NewGuid().ToString("N")+extension);}
+            catch(Exception){Notify(L.Get("Sélectionnez un dossier Windows existant."),true);return;}
             if(!settings.Kiosk) {
                 var picker=new Microsoft.Win32.SaveFileDialog {Title=L.Get("Enregistrer la photo"),FileName=Path.GetFileName(file),InitialDirectory=folder,AddExtension=true,
                     OverwritePrompt=false,DefaultExt=extension,Filter=png?"PNG|*.png":"JPG|*.jpg"};
-                if(picker.ShowDialog(this)!=true)return;
+                if(!Pick(picker))return;
                 file=picker.FileName.EndsWith(extension,StringComparison.OrdinalIgnoreCase)?picker.FileName:picker.FileName+extension;
             }
             await Work(L.Get("Enregistrement…"),async()=>{
-                if(settings.Input.Length>0&&Local.Inside(settings.Input,file))throw L.Known(new IOException(L.Get("Enregistrez hors du dossier des originaux LumaBooth.")));
-                await Task.Run(()=>Pictures.Export(photo,file,png));Notify(L.Get("Photo enregistrée."));
+                await Task.Run(()=>{
+                    Local.CheckExport(settings.Input,file);
+                    Pictures.Export(photo,file,png,strip);
+                });Notify(L.Get("Photo enregistrée."));
             });
         }
         async void Print(Photo photo) {
             if(busy)return;
             if(settings.Printer.Length==0){Notify(L.Get("Sélectionnez une imprimante dans les paramètres."),true);return;}
+            if(settings.Kiosk&&BoothPrint.InteractiveQueue(settings.Printer)){
+                Notify(L.Get("Sélectionnez une imprimante physique pour le kiosque."),true);return;
+            }
             var format=Ui.Select(new[]{"10x15","A4"},settings.Format);format.MinWidth=120;
             var copies=Ui.Select(Enumerable.Range(1,10).Cast<object>());copies.MinWidth=75;
             var stage=Ui.Image(null);
@@ -661,16 +736,21 @@ namespace Famy {
             var bottom=Ui.Stack(hint,Ui.Row(send,Ui.Button(L.Get("Annuler"),()=>dialog.DialogResult=false)));
             DockPanel.SetDock(bottom,Dock.Bottom);layout.Children.Add(bottom);layout.Children.Add(Ui.Card(stage,6));
             int sequence=0;
+            var rendering=new SemaphoreSlim(1);
+            dialog.Closed+=(s,e)=>{sequence++;stage.Source=null;};
             Func<Task> update=async()=>{
                 int id=++sequence;string paper=(string)format.SelectedItem;send.IsEnabled=false;
+                await rendering.WaitAsync();
                 try {
+                    if(id!=sequence)return;
                     var image=await Task.Run(()=>{using(var crop=Pictures.Crop(photo,paper))return Ui.Decode(Pictures.Encode(crop));});
                     if(id==sequence){stage.Source=image;send.IsEnabled=true;}
                 } catch(Exception){if(id==sequence)hint.Text=L.Get("Aperçu indisponible pour cette image.");}
+                finally {rendering.Release();}
             };
             format.SelectionChanged+=async(s,e)=>await update();
             dialog.Loaded+=async(s,e)=>await update();
-            if(dialog.ShowDialog()!=true)return;
+            if(dialog.ShowDialog()!=true||closed)return;
             string chosen=(string)format.SelectedItem;int count=(int)copies.SelectedItem;string printer=settings.Printer;
             await Work(L.Get("Envoi à l’imprimante…"),async()=>Notify(await Task.Run(()=>BoothPrint.Print(photo,printer,chosen,count))));
         }

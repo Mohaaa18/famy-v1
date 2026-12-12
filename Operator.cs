@@ -23,7 +23,16 @@ namespace Famy {
         ComboBox primaryModel,styleModel;
         StackPanel comparisonOptions;
         readonly List<Tuple<Model,CheckBox>> comparisonSelection=new List<Tuple<Model,CheckBox>>();
-        void OpenOperator() {
+        void ReleaseOperator() {
+            ClearDraft();
+            if(compareCards!=null)compareCards.Children.Clear();
+            comparisonSelection.Clear();
+            selectSection=null;compareCards=null;historyRows=null;comparisonOptions=null;
+            keyStatus=null;keyDraft=null;keyVisible=null;keyMask=null;
+            primaryModel=null;styleModel=null;
+            SetKeyStatus();
+        }
+        async void OpenOperator() {
             if(busy||operatorOpen)return;
             if(DateTime.UtcNow<retry){Notify(L.Get("Patientez avant de réessayer votre code opérateur."),true);return;}
             if(!string.IsNullOrEmpty(settings.PinHash)){
@@ -33,17 +42,20 @@ namespace Famy {
                 var button=Ui.Button(L.Get("Déverrouiller"),()=>dialog.DialogResult=true,"shield",true);button.IsDefault=true;
                 content.Children.Add(Ui.Row(button,Ui.Button(L.Get("Annuler"),()=>dialog.DialogResult=false)));
                 dialog.Loaded+=(s,e)=>pin.Focus();
-                if(dialog.ShowDialog()!=true)return;
+                if(dialog.ShowDialog()!=true){pin.Clear();return;}
                 string value=pin.Password;pin.Clear();
-                if(!ConstantPin(value,settings.PinSalt,settings.PinHash)){
+                bool valid=false;
+                await Work(L.Get("Vérification du code…"),async()=>valid=await Task.Run(()=>ConstantPin(value,settings.PinSalt,settings.PinHash)));
+                if(!valid){
                     if(++failures>=4){retry=DateTime.UtcNow.AddSeconds(30);failures=0;}
                     Notify(L.Get("Code opérateur incorrect."),true);return;
                 }
             }
-            failures=0;ShowOperator();
+            failures=0;Activity();Notify("");ShowOperator();
         }
         static bool ConstantPin(string value,string salt,string expected) {
             try{
+                if(!Regex.IsMatch(value,@"\A[0-9]{6,12}\z"))return false;
                 string hash=Local.HashPin(value,salt);
                 if(hash.Length!=expected.Length)return false;
                 int mismatch=0;for(int i=0;i<hash.Length;i++)mismatch|=hash[i]^expected[i];
@@ -54,7 +66,10 @@ namespace Famy {
             if(keyDraft!=null)keyDraft.Clear();
             if(keyVisible!=null){keyVisible.Clear();keyVisible.Visibility=Visibility.Collapsed;}
             if(keyDraft!=null)keyDraft.Visibility=Visibility.Visible;
-            if(keyMask!=null)((TextBlock)keyMask.Content).Text=L.Get("Afficher la saisie");
+            if(keyMask!=null) {
+                ((TextBlock)keyMask.Content).Text=L.Get("Afficher la saisie");
+                System.Windows.Automation.AutomationProperties.SetName(keyMask,L.Get("Afficher la saisie"));
+            }
         }
         string DraftKey() {return (keyVisible.Visibility==Visibility.Visible?keyVisible.Text:keyDraft.Password).Trim();}
         void MaskDraft() {
@@ -62,6 +77,7 @@ namespace Famy {
             keyDraft.Password=keyVisible.Text;keyVisible.Clear();
             keyVisible.Visibility=Visibility.Collapsed;keyDraft.Visibility=Visibility.Visible;
             ((TextBlock)keyMask.Content).Text=L.Get("Afficher la saisie");
+            System.Windows.Automation.AutomationProperties.SetName(keyMask,L.Get("Afficher la saisie"));
         }
         void UpdateKeyStatus(string state, string details=null) {
             apiState=state;
@@ -73,11 +89,12 @@ namespace Famy {
                 var picker=new Microsoft.Win32.OpenFileDialog {CheckFileExists=false,CheckPathExists=true,ValidateNames=false,
                     FileName=L.Get("Sélectionner ce dossier"),Title=L.Get("Ouvrez le dossier et validez")};
                 if(Directory.Exists(field.Text))picker.InitialDirectory=field.Text;
-                if(picker.ShowDialog(this)==true)field.Text=Path.GetDirectoryName(picker.FileName);
+                if(Pick(picker))field.Text=Path.GetDirectoryName(picker.FileName);
             },"folder");
         }
         static FrameworkElement FieldAndButton(string label,TextBox input,Button action) {
             var row=new DockPanel();DockPanel.SetDock(action,Dock.Right);action.Margin=new Thickness(9,0,0,0);row.Children.Add(action);row.Children.Add(input);
+            System.Windows.Automation.AutomationProperties.SetName(input,label);
             return Ui.Field(label,row);
         }
         void UpdateModelChoices(ComboBox selector,string id,bool inherit) {
@@ -98,32 +115,42 @@ namespace Famy {
             if(history.Count==0){historyRows.Children.Add(Ui.Text(L.Get("Aucune génération enregistrée."),14,false,"Muted"));return;}
             foreach(var entry in history) {
                 var card=Ui.Card(Ui.Stack(Ui.Text(HistoryStyle(entry)+" · "+L.Get(entry.State),15,true),
-                    Ui.Text(L.Get(entry.Model)+"  ·  "+entry.Details,13),Ui.Text(entry.Date,12,false,"Muted")),11);
+                    Ui.Text(L.Get(entry.Model)+"  ·  "+entry.Details,13),Ui.Text(entry.Date+(entry.GenerationId==null?"":"  ·  "+entry.GenerationId),12,false,"Muted")),11);
                 card.Margin=new Thickness(0,0,0,8);historyRows.Children.Add(card);
             }
         }
         void AddComparison(Generation item,BitmapSource bitmap) {
             var title=Ui.Text(item.Entry.Model,14,true);
-            var card=Ui.Card(Ui.Stack(Ui.Text(item.Entry.Details,12,false,"Muted")),10);
+            var card=Ui.Card(Ui.Stack(Details(item.Entry)),10);
             var body=(StackPanel)card.Child;
             if(bitmap!=null){var image=Ui.Image(bitmap);image.Height=148;body.Children.Insert(0,image);}
             body.Children.Insert(0,title);
             if(item.Error!=null)body.Children.Add(Ui.Text(item.Error,13));
+            foreach(string warning in item.Warnings)body.Children.Add(Ui.Text(warning,12));
+            if(item.Photo!=null)body.Children.Add(Ui.Row(Ui.Button(L.Get("Enregistrer"),()=>Export(item.Photo)),Ui.Button(L.Get("Imprimer"),()=>Print(item.Photo))));
             card.Width=190;card.Margin=new Thickness(0,0,8,8);compareCards.Children.Add(card);
         }
         async Task RunComparison(Photo photo,Style mode,Model[] list,string provider,string credentialOverride=null,bool requireZdr=true) {
             await Work(L.Get("Comparaison en cours…"),async()=>{
-                compareCards.Children.Clear();
+                if(!Local.ValidProvider(provider)||list.Length<2||list.Length>4||list.Any(m=>m==null||!Router.ModelId(m.Id)))
+                    throw L.Known(new IOException(L.Get("Vérifiez la clé, le fournisseur et le modèle.")));
+                costs.Clear();compareCards.Children.Clear();
                 using(var cancellation=new CancellationTokenSource()) {
                     generationCancel=cancellation;
                     try {
                         if(photo.Bytes==null||photo.Bytes.Length==0)throw L.Known(new IOException(L.Get("La photo source est vide ou illisible.")));
                         string credential=credentialOverride??await Task.Run(()=>ReadGenerationCredential(),cancellation.Token);
                         foreach(var model in list){
+                            cancellation.Token.ThrowIfCancellationRequested();
                             Notify(L.Format("Comparaison · {0}",model.Name));
                             var result=await Generate(photo,mode,model,provider,requireZdr,cancellation.Token,credential);
-                            var image=result.Photo==null?null:await Task.Run(()=>Ui.Decode(result.Photo.Bytes,640));
+                            BitmapSource image=null;
+                            if(result.Photo!=null) {
+                                try {image=await Task.Run(()=>Ui.Decode(result.Photo.Bytes,640));}
+                                catch(Exception){result.Warnings.Add(L.Get("Aperçu indisponible pour cette image."));}
+                            }
                             AddComparison(result,image);
+                            if(result.Error!=null){Notify(result.Error,true);return;}
                         }
                         Notify(L.Get("Comparaison terminée."));
                     } finally {generationCancel=null;RefreshHistory();}
@@ -134,11 +161,12 @@ namespace Famy {
             string value=text.Trim();
             if(value.Length==0)return "";
             if(!Path.IsPathRooted(value)||!Directory.Exists(value))throw L.Known(new IOException(L.Get("Sélectionnez un dossier Windows existant.")));
+            Local.ValidateFolder(value);
             return Path.GetFullPath(value).TrimEnd(Path.AltDirectorySeparatorChar);
         }
         void ShowOperator() {
             var page=Page("Paramètres",L.Get("Paramètres"),L.Get("Réglages réservés à l’opérateur."),
-                Ui.Button(L.Get("Retour à la photo"),()=>{ClearDraft();ShowHome();},"back"));
+                Ui.Button(L.Get("Retour à la photo"),()=>{Activity();ShowHome();},"back"));
             var editor=new Grid();
             editor.ColumnDefinitions.Add(new ColumnDefinition {Width=new GridLength(166)});
             editor.ColumnDefinitions.Add(new ColumnDefinition());
@@ -171,7 +199,9 @@ namespace Famy {
             };
 
             keyDraft=new PasswordBox {MaxLength=500};
-            keyVisible=Ui.Input();keyVisible.MaxLength=500;keyVisible.Visibility=Visibility.Collapsed;
+            keyVisible=Ui.Input();keyVisible.IsUndoEnabled=false;keyVisible.MaxLength=500;keyVisible.Visibility=Visibility.Collapsed;
+            System.Windows.Automation.AutomationProperties.SetName(keyDraft,L.Get("Nouvelle clé API"));
+            System.Windows.Automation.AutomationProperties.SetName(keyVisible,L.Get("Nouvelle clé API"));
             var entryGrid=new Grid();entryGrid.Children.Add(keyDraft);entryGrid.Children.Add(keyVisible);
             keyStatus=Ui.Text(L.Get(apiState),15,true,"Focus");
             keyMask=Ui.Button(L.Get("Afficher la saisie"),()=>{
@@ -181,7 +211,9 @@ namespace Famy {
                 keyVisible.Visibility=show?Visibility.Visible:Visibility.Collapsed;
                 keyDraft.Visibility=show?Visibility.Collapsed:Visibility.Visible;
                 ((TextBlock)keyMask.Content).Text=show?L.Get("Masquer la saisie"):L.Get("Afficher la saisie");
+                System.Windows.Automation.AutomationProperties.SetName(keyMask,((TextBlock)keyMask.Content).Text);
             });
+            Action populateAfterKeyChange=null;
             var saveKey=Ui.Button(L.Get("Enregistrer la clé"),async()=>{
                 string next=DraftKey();
                 if(next.Length==0){UpdateKeyStatus(apiState,L.Get("saisissez une clé pour la remplacer"));return;}
@@ -189,6 +221,7 @@ namespace Famy {
                 await Work(L.Get("Enregistrement sécurisé…"),async()=>{
                     await Task.Run(()=>Local.StoreKey(next,false));ClearDraft();models.Clear();
                     UpdateKeyStatus(Local.HasEnvironmentKey?"Clé fournie par l’environnement":"Clé enregistrée");
+                    populateAfterKeyChange();
                     Notify(L.Get("Clé enregistrée avec Windows DPAPI."));
                 });
             },null,true);
@@ -214,19 +247,21 @@ namespace Famy {
                 await Work(L.Get("Suppression de la clé…"),async()=>{
                     await Task.Run(()=>Local.StoreKey("",true));ClearDraft();models.Clear();
                     UpdateKeyStatus(Local.HasEnvironmentKey?"Clé fournie par l’environnement":"Clé non configurée");
-                    Notify(L.Get("Clé supprimée du stockage local."));
+                    populateAfterKeyChange();
+                    Notify(L.Get(Local.HasEnvironmentKey?"Clé locale supprimée. OPENROUTER_API_KEY reste active.":"Clé supprimée du stockage local."));
                 });
             });
             var keyControls=Ui.Stack(keyStatus,Ui.Field(L.Get("Nouvelle clé API"),entryGrid),Ui.Row(keyMask,saveKey,testKey,removeKey),
                 Ui.Text(L.Get("Le test utilise la saisie en cours si elle est renseignée. L’enregistrement et la suppression sont des actions séparées."),12,false,"Muted"));
             add("OpenRouter",keyControls);
-            var adult=Ui.Input(settings.AdultProvider);var minor=Ui.Input(settings.MinorProvider);
+            var adult=Ui.Input(settings.AdultProvider);
+            var zdr=Ui.Check(L.Get("Exiger le routage ZDR"),settings.RequireZdr);
             var simulation=Ui.Check(L.Get("Simulation gratuite locale"),settings.Simulation);
-            add("OpenRouter",Ui.Stack(Ui.Field(L.Get("Fournisseur validé · adultes"),adult),Ui.Field(L.Get("Fournisseur validé · mineurs"),minor),simulation,
-                Ui.Text(L.Get("Indiquez le provider_tag OpenRouter. Laissez le champ mineurs vide pour bloquer ces envois. Vérifiez le fournisseur et recueillez l’autorisation parentale avant toute utilisation."),12,false,"Muted")));
+            add("OpenRouter",Ui.Stack(Ui.Field(L.Get("Fournisseur validé · adultes"),adult),zdr,simulation,
+                Ui.Text(L.Get("Adultes autorisés en amont uniquement. Indiquez le provider_tag exact. Chaque génération réelle peut être facturée. Vérifiez aussi les règles de rétention du compte OpenRouter."),13,false,"Muted")));
             var input=Ui.Input(settings.Input);
-            add("LumaBooth",Ui.Stack(FieldAndButton(L.Get("Dossier d’originaux de l’événement"),input,FolderButton(input)),
-                Ui.Text(L.Get("FAMY détecte les fichiers terminés et conserve les captures en attente. Choisissez le dossier des originaux, séparé du dossier des exports."),13,false,"Muted")));
+            add("LumaBooth",Ui.Stack(Ui.Row(Ui.Button(L.Get("Reprendre une photo"),Import,"folder")),FieldAndButton(L.Get("Dossier d’originaux de l’événement"),input,FolderButton(input)),
+                Ui.Text(L.Get("Les captures en attente sont écartées à la fin de la session. Choisissez un dossier distinct des exports."),13,false,"Muted")));
 
             primaryModel=Ui.Select(new object[0]);
             UpdateModelChoices(primaryModel,settings.Model,false);
@@ -272,13 +307,16 @@ namespace Famy {
                 }
             };
             populateBenchmark();
+            populateAfterKeyChange=()=>{
+                rebuildingDefault=true;
+                try {UpdateModelChoices(primaryModel,availableModel,false);}
+                finally {rebuildingDefault=false;}
+                loadStyle();populateBenchmark();
+            };
             Action refresh=async()=>{
                 await Work(L.Get("Actualisation du catalogue…"),async()=>{
                     models=await Task.Run(()=>Router.Models(Local.Key));
-                    rebuildingDefault=true;
-                    try{UpdateModelChoices(primaryModel,availableModel,false);}
-                    finally{rebuildingDefault=false;}
-                    loadStyle();populateBenchmark();
+                    populateAfterKeyChange();
                     Notify(L.Format("Modèles compatibles récupérés auprès d’OpenRouter : {0}.",models.Count));
                 });
             };
@@ -297,16 +335,13 @@ namespace Famy {
                 FieldAndButton(L.Get("Dossier d’exports"),output,FolderButton(output)),Ui.Text(L.Get("Les marges et le sans bordure sont définis par le pilote. FAMY lance un tirage uniquement après validation de l’aperçu."),13,false,"Muted")));
 
             var benchStyle=Ui.Select(styles,styles[0]);compareCards=new WrapPanel();
-            var benchPermission=new ContentControl();
             var benchProgress=Progress();benchProgress.Visibility=Visibility.Collapsed;
-            Action refreshBenchPermission=()=>{
-                benchPermission.Content=original!=null&&!settings.Simulation?GenerationAuthorization():null;
-                benchPermission.Visibility=benchPermission.Content==null?Visibility.Collapsed:Visibility.Visible;
-            };
-            refreshBenchPermission();
             var benchRun=Ui.Button(L.Get("Lancer la comparaison"),async()=>{
                 if(original==null){Notify(L.Get("Importez une photo avant la comparaison."),true);return;}
                 if(settings.Simulation){Notify(L.Get("Désactivez et enregistrez la simulation avant une comparaison réelle."),true);return;}
+                if(adult.Text.Trim()!=settings.AdultProvider||zdr.IsChecked!=settings.RequireZdr||simulation.IsChecked!=settings.Simulation) {
+                    Notify(L.Get("Enregistrez les modifications OpenRouter avant la comparaison."),true);return;
+                }
                 var list=comparisonSelection.Where(option=>option.Item2.IsChecked==true).Select(option=>option.Item1).ToArray();
                 if(list.Length<2||list.Length>4){Notify(L.Get("Sélectionnez deux à quatre modèles."),true);return;}
                 bool requireZdr;
@@ -317,7 +352,7 @@ namespace Famy {
             },null,true);
             var checkScroller=Ui.Scroll(comparisonOptions);checkScroller.MaxHeight=185;
             add("Comparateur",Ui.Stack(Ui.Text(original==null?L.Get("Importez une photo depuis l’accueil pour lancer un essai."):original.Name,13,false,"Muted"),
-                Ui.Field(L.Get("Style commun"),benchStyle),checkScroller,benchPermission,Ui.Row(Ui.Button(L.Get("Actualiser les modèles"),refresh,"repeat"),benchRun),benchProgress));
+                Ui.Field(L.Get("Style commun"),benchStyle),checkScroller,Ui.Text(L.Get("Deux à quatre générations peuvent être facturées."),13,false,"Muted"),Ui.Row(Ui.Button(L.Get("Actualiser les modèles"),refresh,"repeat"),benchRun),benchProgress));
             ((Panel)content["Comparateur"]).Children.Add(compareCards);
             historyRows=new StackPanel();
             add("Historique",historyRows);
@@ -325,15 +360,17 @@ namespace Famy {
             add("Historique",Ui.Row(Ui.Button(L.Get("Effacer l’historique"),async()=>{
                 if(!Ui.Confirm(this,L.Get("Effacer l’historique ?"),L.Get("Cette action supprime les entrées de génération enregistrées sur ce poste."),L.Get("Effacer")))return;
                 await Work(L.Get("Suppression de l’historique…"),async()=>{
-                    await Task.Run(()=>Local.Write("history.json",new Entry[0]));history.Clear();RefreshHistory();Notify(L.Get("Historique effacé."));
+                    await SaveHistory(true);RefreshHistory();Notify(L.Get("Historique effacé."));
                 });
             })));
             var kiosk=Ui.Check(L.Get("Activer le mode kiosque"),settings.Kiosk);
             var pinField=new PasswordBox {MaxLength=12};
+            var timeout=Ui.Input(settings.IdleSeconds.ToString());timeout.MaxLength=4;
             var duration=Ui.Input(settings.Retention.ToString());duration.MaxLength=3;
             add("Accès et données",Ui.Stack(kiosk,Ui.Field(settings.PinHash.Length==0?L.Get("Nouveau code opérateur"):L.Get("Remplacer le code opérateur"),pinField),
+                Ui.Field(L.Get("Inactivité en kiosque (30 à 3 600 secondes)"),timeout),
                 Ui.Field(L.Get("Conserver les copies pendant combien de jours ? (0–365)"),duration),
-                Ui.Text(L.Get("0 désactive la copie automatique. Les exports et les originaux LumaBooth restent dans leurs dossiers."),13,false,"Muted"),
+                Ui.Text(L.Get("0 arrête les copies et leur purge automatique. Les anciens fichiers sans préfixe FAMY-copy restent à examiner manuellement."),13,false,"Muted"),
                 Ui.Row(Ui.Button(L.Get("Supprimer les copies gérées"),async()=>{
                     if(!Ui.Confirm(this,L.Get("Supprimer les copies gérées ?"),L.Get("Seules les images du stockage interne FAMY seront supprimées."),L.Get("Supprimer")))return;
                     await Work(L.Get("Suppression des copies…"),async()=>{await Task.Run(()=>Local.Purge(0,true));Notify(L.Get("Copies gérées supprimées."));});
@@ -345,16 +382,22 @@ namespace Famy {
             };
             saveBox.Child=Ui.Row(Ui.Button(L.Get("Enregistrer les réglages"),async()=>{
                 await Work(L.Get("Enregistrement des réglages…"),async()=>{
-                    int keep;
+                    int keep,idleSeconds;
+                    if(!int.TryParse(timeout.Text,out idleSeconds)||idleSeconds<30||idleSeconds>3600)
+                        throw L.Known(new IOException(L.Get("Inactivité en kiosque (30 à 3 600 secondes)")));
                     if(!int.TryParse(duration.Text,out keep)||keep<0||keep>365)throw L.Known(new IOException(L.Get("La conservation doit être comprise entre 0 et 365 jours.")));
-                    string inputFolder=VerifyDirectory(input.Text),outputFolder=VerifyDirectory(output.Text);
+                    string inputValue=input.Text,outputValue=output.Text;
+                    string inputFolder=await Task.Run(()=>VerifyDirectory(inputValue)),outputFolder=await Task.Run(()=>VerifyDirectory(outputValue));
                     if(inputFolder.Length>0&&outputFolder.Length>0&&(Local.Inside(inputFolder,outputFolder)||Local.Inside(outputFolder,inputFolder)))
                         throw L.Known(new IOException(L.Get("Choisissez des dossiers distincts pour les exports et les originaux LumaBooth.")));
-                    string adultId=adult.Text.Trim(),minorId=minor.Text.Trim();
-                    if(new[]{adultId,minorId}.Any(value=>value.Length>0&&!Regex.IsMatch(value,@"^[a-zA-Z0-9][a-zA-Z0-9._/-]*$")))
+                    string adultId=adult.Text.Trim();
+                    if(adultId.Length==0&&simulation.IsChecked!=true)throw L.Known(new IOException(L.Get("Configurez le fournisseur dans les réglages opérateur.")));
+                    if(adultId.Length>0&&!Local.ValidProvider(adultId))
                         throw L.Known(new IOException(L.Get("Saisissez un seul identifiant de fournisseur par champ, sans espaces.")));
+                    if(kiosk.IsChecked==true&&printer.SelectedIndex>0&&BoothPrint.InteractiveQueue((string)printer.SelectedItem))
+                        throw L.Known(new IOException(L.Get("Sélectionnez une imprimante physique pour le kiosque.")));
                     var next=new Settings {
-                        Input=inputFolder,Output=outputFolder,AdultProvider=adultId,MinorProvider=minorId,Simulation=simulation.IsChecked==true,
+                        Input=inputFolder,Output=outputFolder,AdultProvider=adultId,RequireZdr=zdr.IsChecked==true,IdleSeconds=idleSeconds,Simulation=simulation.IsChecked==true,
                         Format=(string)paper.SelectedItem,Printer=printer.SelectedIndex==0?"":(string)printer.SelectedItem,
                         Retention=keep,Model=availableModel,Kiosk=kiosk.IsChecked==true,PinHash=settings.PinHash,PinSalt=settings.PinSalt,
                         Prompts=new Dictionary<string,string>(drafts),Variants=new Dictionary<string,string>(variants)
@@ -366,11 +409,11 @@ namespace Famy {
                     }
                     if(next.Kiosk&&next.PinHash.Length==0)throw L.Known(new IOException(L.Get("Définissez un code avant d’activer le kiosque.")));
                     await Task.Run(()=>Local.Write("settings.json",next));
-                    if(next.Input!=settings.Input){queued=0;watchState="";}
-                    if(next.AdultProvider!=settings.AdultProvider||next.MinorProvider!=settings.MinorProvider)generationAuthorized=false;
-                    settings=next;refreshBenchPermission();ApplyKiosk();pinField.Clear();
+                    if(next.Input!=settings.Input||next.Kiosk!=settings.Kiosk){ResetBoundary();watchState="";}
+                    settings=next;ApplyKiosk();pinField.Clear();
                     savedModel.Text=settings.Model.Length==0?L.Get("Aucun modèle enregistré."):L.Format("Modèle enregistré : {0}",settings.Model);
-                    await Task.Run(()=>Local.Purge(next.Retention,false));
+                    try {await Task.Run(()=>Local.Purge(next.Retention,false));}
+                    catch(IOException){Notify(L.Get("Réglages enregistrés.")+" "+L.Get("Certaines copies locales n’ont pas pu être purgées."),true);return;}
                     Notify(L.Get("Réglages enregistrés."));
                 });
             },"save",true));

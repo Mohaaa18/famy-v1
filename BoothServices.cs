@@ -15,96 +15,160 @@ namespace Famy {
     }
 
     sealed class CaptureInbox {
+        const int Capacity=2048;
         readonly object gate=new object();
         InboxState state;
         readonly Dictionary<string,string> samples=new Dictionary<string,string>(StringComparer.OrdinalIgnoreCase);
-        static string Stamp(FileInfo file) {return file.Length+"/"+file.LastWriteTimeUtc.Ticks;}
-        public CaptureInbox() {state=Local.Read("inbox.json",new InboxState());}
+        DateTime boundary;
+        bool dirty;
+        public bool WriteFailed {get;private set;}
+        static string Stamp(FileInfo file) {return file.Length+"/"+file.LastWriteTimeUtc.Ticks+"/"+file.CreationTimeUtc.Ticks;}
+        public CaptureInbox() {
+            state=Local.Read("inbox.json",new InboxState(),s=>s.Folder!=null&&s.Seen!=null&&s.Recent!=null&&s.Pending!=null&&
+                s.Seen.Keys.Distinct(StringComparer.OrdinalIgnoreCase).Count()==s.Seen.Count&&
+                s.Pending.All(SafeName)&&s.Seen.Keys.All(SafeName)&&s.Seen.Values.All(v=>v!=null)&&s.Recent.All(v=>v!=null));
+            state.Seen=new Dictionary<string,string>(state.Seen,StringComparer.OrdinalIgnoreCase);
+            Trim();
+        }
+        static bool SafeName(string name) {
+            return !string.IsNullOrEmpty(name)&&name.IndexOfAny(Path.GetInvalidFileNameChars())<0&&
+                name==Path.GetFileName(name)&&Pictures.Supported(name)&&!Local.OwnFile(name);
+        }
+        void Trim() {
+            if(state.Recent.Count>Capacity)state.Recent.RemoveRange(0,state.Recent.Count-Capacity);
+            if(state.Pending.Count>64)state.Pending.RemoveRange(0,state.Pending.Count-64);
+        }
+        void Begin(DateTime since) {
+            if(since==boundary)return;
+            boundary=since;
+            // Do not hand pending or partially written files to the next visitor.
+            samples.Clear();state.Pending.Clear();dirty=true;
+        }
         public int Count {get {lock(gate)return state.Pending.Count;}}
-        public void Scan(string folder) {
+        static bool Eligible(FileInfo f,DateTime since) {
+            return f.Exists&&(f.Attributes&FileAttributes.ReparsePoint)==0&&f.CreationTimeUtc>since&&
+                f.LastWriteTimeUtc>since&&f.LastWriteTimeUtc<=DateTime.UtcNow;
+        }
+        static IEnumerable<FileInfo> Files(string folder,DateTime since) {
+            Local.ValidateFolder(folder);
+            var files=new SortedSet<FileInfo>(Comparer<FileInfo>.Create((a,b)=>{
+                int order=a.LastWriteTimeUtc.CompareTo(b.LastWriteTimeUtc);
+                return order!=0?order:StringComparer.OrdinalIgnoreCase.Compare(a.Name,b.Name);
+            }));
+            foreach(var file in new DirectoryInfo(folder).EnumerateFiles()) {
+                if(!SafeName(file.Name)||!Eligible(file,since))continue;
+                files.Add(file);
+                if(files.Count>Capacity)files.Remove(files.Min);
+            }
+            return files;
+        }
+        public void Scan(string folder,DateTime since=default(DateTime)) {
             if(string.IsNullOrEmpty(folder))return;
             lock(gate) {
-                var files=Directory.EnumerateFiles(folder).Where(file=>Pictures.Supported(file)&&!Local.OwnFile(file))
-                    .Select(file=>new FileInfo(file)).Where(file=>file.Exists)
-                    .OrderBy(file=>file.LastWriteTimeUtc).ThenBy(file=>file.Name,StringComparer.OrdinalIgnoreCase).ToArray();
+                Begin(since);
+                var files=Files(folder,since);
                 if(!string.Equals(state.Folder,folder,StringComparison.OrdinalIgnoreCase)) {
-                    // Begin observing at the time the operator selects a different event directory.
                     state=new InboxState {Folder=folder};
-                    foreach(var file in files)state.Seen[file.Name]=Stamp(file);
-                    samples.Clear();
-                    Save();
-                    return;
+                    samples.Clear();dirty=true;
+                    if(since==DateTime.MinValue)foreach(var file in files)state.Seen[file.Name]=Stamp(file);
                 }
-                bool changed=false;
                 var found=new HashSet<string>(files.Select(file=>file.Name),StringComparer.OrdinalIgnoreCase);
-                foreach(string old in state.Seen.Keys.Where(name=>!found.Contains(name)).ToArray()) {state.Seen.Remove(old);changed=true;}
+                foreach(string old in state.Seen.Keys.Where(name=>!found.Contains(name)).ToArray()) {state.Seen.Remove(old);dirty=true;}
                 foreach(string old in samples.Keys.Where(name=>!found.Contains(name)).ToArray())samples.Remove(old);
-                if(state.Pending.RemoveAll(name=>!found.Contains(name))>0)changed=true;
+                if(state.Pending.RemoveAll(name=>!found.Contains(name))>0)dirty=true;
+                int decoded=0;
                 foreach(var file in files) {
                     string stamp=Stamp(file),old;
                     if(state.Seen.TryGetValue(file.Name,out old)&&old==stamp)continue;
+                    if(state.Pending.RemoveAll(n=>string.Equals(n,file.Name,StringComparison.OrdinalIgnoreCase))>0)dirty=true;
                     if(!samples.TryGetValue(file.Name,out old)||old!=stamp){samples[file.Name]=stamp;continue;}
-                    if(DateTime.UtcNow-file.LastWriteTimeUtc<TimeSpan.FromSeconds(1.3))continue;
+                    if(DateTime.UtcNow-file.LastWriteTimeUtc<TimeSpan.FromSeconds(1.3)||decoded>=4)continue;
+                    Photo photo;
                     try {
-                        var photo=Pictures.Load(file.FullName);
-                        var after=new FileInfo(file.FullName);
-                        if(Stamp(after)!=stamp)continue;
-                        var hash=Local.Hash(photo.Bytes);
-                        if(!state.Recent.Contains(hash)) {
-                            state.Recent.Add(hash);
-                            state.Pending.RemoveAll(name=>string.Equals(name,file.Name,StringComparison.OrdinalIgnoreCase));
-                            state.Pending.Add(file.Name);
-                            if(state.Recent.Count>750)state.Recent.RemoveAt(0);
-                        }
-                        state.Seen[file.Name]=stamp;changed=true;
-                    } catch(IOException) {
-                        // The file may still be open for writing. The next scan can pick it up.
-                    } catch(InvalidDataException) {}
-                    catch(ArgumentException) {}
-                    catch(System.Runtime.InteropServices.ExternalException) {}
+                        photo=Pictures.Load(file.FullName);
+                        if(Stamp(new FileInfo(file.FullName))!=stamp)continue;
+                    } catch(IOException){continue;}
+                    catch(UnauthorizedAccessException){continue;}
+                    catch(InvalidDataException){state.Seen[file.Name]=stamp;dirty=true;continue;}
+                    catch(ArgumentException){continue;}
+                    catch(System.Runtime.InteropServices.ExternalException){continue;}
+                    decoded++;
+                    var hash=Local.Hash(photo.Bytes);
+                    if(!state.Recent.Contains(hash)) {
+                        state.Recent.Add(hash);
+                        state.Pending.Add(file.Name);
+                        Trim();
+                    }
+                    state.Seen[file.Name]=stamp;dirty=true;
                 }
-                if(changed)Save();
+                if(dirty)Save();
             }
         }
-        public Photo Take(string folder,bool latest) {
+        public Photo Take(string folder,bool latest,DateTime since=default(DateTime),bool operatorRecovery=false) {
             if(string.IsNullOrEmpty(folder))throw L.Known(new IOException(L.Get("Sélectionnez le dossier des originaux LumaBooth.")));
             lock(gate) {
+                Begin(since);
+                Local.ValidateFolder(folder);
                 bool matches=string.Equals(state.Folder,folder,StringComparison.OrdinalIgnoreCase);
-                var names=matches?state.Pending.ToArray():new string[0];
-                if(latest)names=names.Reverse().Concat(Directory.EnumerateFiles(folder)
-                    .Where(file=>Pictures.Supported(file)&&!Local.OwnFile(file))
-                    .OrderByDescending(File.GetLastWriteTimeUtc).Select(Path.GetFileName)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+                IEnumerable<string> names=matches?state.Pending.ToArray():new string[0];
+                if(latest)names=names.Reverse();
+                if(operatorRecovery)names=Files(folder,DateTime.MinValue).Reverse().Select(f=>f.Name);
                 foreach(string name in names) {
-                    if(name!=Path.GetFileName(name))continue;
+                    if(!SafeName(name))continue;
                     string path=Path.Combine(folder,name);
+                    Photo photo;
+                    string stamp;
                     try {
                         var info=new FileInfo(path);
-                        if(!info.Exists||DateTime.UtcNow-info.LastWriteTimeUtc<TimeSpan.FromSeconds(1.3))continue;
-                        string before=Stamp(info);
-                        var photo=Pictures.Load(path);
-                        if(before!=Stamp(new FileInfo(path)))continue;
-                        if(matches) {
-                            state.Pending.Remove(name);state.Seen[name]=before;
-                            string hash=Local.Hash(photo.Bytes);
-                            if(!state.Recent.Contains(hash))state.Recent.Add(hash);
-                            if(state.Recent.Count>750)state.Recent.RemoveAt(0);
-                            Save();
-                        }
-                        return photo;
-                    } catch(IOException) {}
-                    catch(InvalidDataException) {}
-                    catch(ArgumentException) {}
+                        if(!Eligible(info,operatorRecovery?DateTime.MinValue:since)||DateTime.UtcNow-info.LastWriteTimeUtc<TimeSpan.FromSeconds(1.3))continue;
+                        stamp=Stamp(info);
+                        string seen;
+                        if(!operatorRecovery&&(!state.Seen.TryGetValue(name,out seen)||seen!=stamp))continue;
+                        photo=Pictures.Load(path);
+                        if(stamp!=Stamp(new FileInfo(path)))continue;
+                    } catch(IOException){continue;}
+                    catch(InvalidDataException){continue;}
+                    catch(UnauthorizedAccessException){continue;}
+                    catch(ArgumentException){continue;}
+                    catch(System.Runtime.InteropServices.ExternalException){continue;}
+                    if(matches) {
+                        state.Pending.Remove(name);state.Seen[name]=stamp;
+                        string hash=Local.Hash(photo.Bytes);
+                        if(!state.Recent.Contains(hash))state.Recent.Add(hash);
+                        Trim();dirty=true;Save();
+                    }
+                    return photo;
                 }
+                if(dirty)Save();
                 return null;
             }
         }
-        void Save() {Local.Write("inbox.json",state);}
+        void Save() {
+            // The session boundary is also enforced after a restart. Keep receiving in memory.
+            try {
+                Local.Write("inbox.json",state);
+                dirty=false;WriteFailed=false;
+            } catch(IOException){WriteFailed=true;}
+            catch(UnauthorizedAccessException){WriteFailed=true;}
+        }
     }
 
     static class BoothPrint {
+        public static bool InteractiveQueue(string name) {
+            return new[]{"PDF","XPS","OneNote","Fax","Print to File"}.Any(s=>name.IndexOf(s,StringComparison.OrdinalIgnoreCase)>=0);
+        }
         public static string[] Printers() {return PrinterSettings.InstalledPrinters.Cast<string>().ToArray();}
         public static Size Paper(string format) {return format=="A4"?new Size(827,1169):new Size(394,591);}
         public static string Print(Photo photo,string printer,string format,int copies,string outputFile=null) {
+            try {
+                if(!Printers().Contains(printer,StringComparer.OrdinalIgnoreCase))
+                    throw L.Known(new IOException(L.Get("Imprimante introuvable. Vérifiez la file sélectionnée sous Windows.")));
+                return Send(photo,printer,format,copies,outputFile);
+            } catch(Exception error) {
+                throw L.Known(new IOException(L.Message(error,"Envoi non confirmé. Vérifiez le pilote et la file Windows avant de recommencer.")));
+            }
+        }
+        static string Send(Photo photo,string printer,string format,int copies,string outputFile) {
             using(var image=Pictures.Crop(photo,format))
             using(var document=new PrintDocument()) {
                 document.PrinterSettings.PrinterName=printer;

@@ -12,6 +12,7 @@ using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
@@ -32,20 +33,23 @@ namespace Famy {
     }
 
     public class Settings {
-        public bool Simulation = true, Kiosk;
-        public string Input = "", Output = "", Printer = "", Format = "10x15", Model = "", AdultProvider = "", MinorProvider = "", PinSalt = "", PinHash = "";
+        public int Version=2, IdleSeconds=120;
+        public bool Simulation = true, Kiosk, RequireZdr=true;
+        public string Input = "", Output = "", Printer = "", Format = "10x15", Model = "", AdultProvider = "", PinSalt = "", PinHash = "";
         public int Retention;
         public Dictionary<string, string> Prompts = new Dictionary<string, string>(), Variants = new Dictionary<string, string>();
     }
 
     public class Model {
         public string Id, Name;
-        public bool Text, ImagesApi, PngOutput;
+        public bool Text, ImagesApi;
         public override string ToString() { return Name; }
     }
 
     public class Entry {
-        public string Date, Style, StyleId, Model, State;
+        public string Date, Style, StyleId, Model, State, GenerationId;
+        internal bool Submitted;
+        internal Entry Snapshot() {return (Entry)MemberwiseClone();}
         public double Seconds;
         public decimal? Cost;
         public string Details {
@@ -64,6 +68,7 @@ namespace Famy {
         public Photo Photo;
         public Entry Entry;
         public string Error;
+        public readonly List<string> Warnings=new List<string>();
     }
 
     static class Local {
@@ -73,29 +78,126 @@ namespace Famy {
         public static readonly string Assets = AppDomain.CurrentDomain.BaseDirectory;
         public static JavaScriptSerializer Json { get { return new JavaScriptSerializer { MaxJsonLength = 95000000 }; } }
 
-        public static T Read<T>(string file, T fallback) {
-            string path = Path.Combine(Root, file);
-            return File.Exists(path) ? Json.Deserialize<T>(File.ReadAllText(path)) : fallback;
+        static readonly HashSet<string> unreadable=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        static readonly object writes=new object();
+        internal static bool IsTest;
+        internal static string TestEnvironmentKey="";
+        public static string Warning="";
+        public static string ReadText(string path,int limit=4000000) {
+            using(var stream=new FileStream(path,FileMode.Open,FileAccess.Read,FileShare.Read)) {
+                if(stream.Length>limit)throw new InvalidDataException();
+                using(var reader=new StreamReader(stream,new UTF8Encoding(false,true)))return reader.ReadToEnd();
+            }
+        }
+        // Never substitute unlocked defaults for an unreadable security configuration.
+        public static Settings LoadSettings() {
+            string path=Path.Combine(Root,"settings.json");
+            try {
+                string text;
+                try {text=ReadText(path);}
+                catch(FileNotFoundException) {
+                    if(File.Exists(path)||Directory.EnumerateFileSystemEntries(Root,"settings.required").Any())throw new InvalidDataException();
+                    return new Settings();
+                }
+                var keys=new HashSet<string>(StringComparer.Ordinal);
+                using(var reader=System.Runtime.Serialization.Json.JsonReaderWriterFactory.CreateJsonReader(
+                    Encoding.UTF8.GetBytes(text),new System.Xml.XmlDictionaryReaderQuotas {MaxDepth=8,MaxStringContentLength=4000000})) {
+                    while(reader.Read())
+                        if(reader.Depth==1&&reader.NodeType==System.Xml.XmlNodeType.Element&&!keys.Add(reader.LocalName))
+                            throw new InvalidDataException();
+                }
+                var raw=Json.DeserializeObject(text) as Dictionary<string,object>;
+                if(raw==null||!text.TrimStart().StartsWith("{")||!(raw["Kiosk"] is bool)||!(raw["Simulation"] is bool)||
+                    !(raw["PinSalt"] is string)||!(raw["PinHash"] is string)||!(raw["Retention"] is int))
+                    throw new InvalidDataException();
+                bool legacy=!raw.ContainsKey("Version");
+                if(legacy) {
+                    if(!(raw["MinorProvider"] is string)||raw.ContainsKey("RequireZdr")||raw.ContainsKey("IdleSeconds"))throw new InvalidDataException();
+                } else if(!object.Equals(raw["Version"],2)||!(raw["RequireZdr"] is bool)||!(raw["IdleSeconds"] is int))
+                    throw new InvalidDataException();
+                var allowed=new HashSet<string>(typeof(Settings).GetFields().Select(f=>f.Name));
+                if(raw.Keys.Any(k=>!allowed.Contains(k)&&!(legacy&&k=="MinorProvider")))throw new InvalidDataException();
+                var s=Json.ConvertToType<Settings>(raw);
+                if(s.PinHash.Length==0 ? s.Kiosk||s.PinSalt.Length!=0 :
+                    Convert.FromBase64String(s.PinHash).Length!=32||Convert.FromBase64String(s.PinSalt).Length!=24)
+                    throw new InvalidDataException();
+                if(s.Retention<0||s.Retention>365||s.IdleSeconds<30||s.IdleSeconds>3600)
+                    throw new InvalidDataException();
+                s.Input=s.Input??"";s.Output=s.Output??"";s.Model=s.Model??"";s.Printer=s.Printer??"";
+                if(s.Format!="A4")s.Format="10x15";
+                s.Prompts=s.Prompts??new Dictionary<string,string>();
+                s.Variants=s.Variants??new Dictionary<string,string>();
+                if(legacy) {
+                    string other=raw["MinorProvider"] as string;
+                    // Never promote a minors-only route. Preserve the stricter policy on a shared tag.
+                    s.RequireZdr=!string.IsNullOrEmpty(other)||string.IsNullOrEmpty(s.AdultProvider);
+                    if(!string.IsNullOrEmpty(other)&&other!=s.AdultProvider)s.AdultProvider="";
+                }
+                if(!raw.ContainsKey("AdultProvider")||!(raw["AdultProvider"] is string)||!ValidProvider(s.AdultProvider))s.AdultProvider="";
+                foreach(string folder in new[]{s.Input,s.Output})
+                    if(folder.Length>0&&(!Path.IsPathRooted(folder)||Path.GetFullPath(folder).Length==0))throw new InvalidDataException();
+                if(!s.Simulation&&s.AdultProvider=="")Warning=L.Get("Configurez le fournisseur dans les réglages opérateur.");
+                return s;
+            } catch(Exception) {
+                throw L.Known(new IOException(L.Get("Réglages de sécurité illisibles. Accès bloqué. Restaurez settings.json depuis une sauvegarde fiable ou consultez la procédure de récupération.")));
+            }
+        }
+        public static bool ValidProvider(string value) {
+            return !string.IsNullOrEmpty(value)&&!value.StartsWith("sk-",StringComparison.OrdinalIgnoreCase)&&value.Length<=160&&Regex.IsMatch(value,@"\A[a-zA-Z0-9][a-zA-Z0-9._-]*(/[a-zA-Z0-9][a-zA-Z0-9._-]*)*\z");
+        }
+        public static T Read<T>(string file,T fallback,Func<T,bool> valid) where T:class {
+            string path=Path.Combine(Root,file);
+            try {
+                string data=ReadText(path);
+                var value=Json.Deserialize<T>(data.Trim());
+                if(value==null||!valid(value))throw new InvalidDataException();
+                return value;
+            } catch(FileNotFoundException) {return fallback;}
+            catch(Exception error) {
+                bool preserved=false;
+                if(error is InvalidDataException||!(error is IOException||error is UnauthorizedAccessException)) {
+                    try {File.Move(path,path+"."+Guid.NewGuid().ToString("N")+".invalid");preserved=true;}
+                    catch(IOException) {}
+                    catch(UnauthorizedAccessException) {}
+                }
+                if(!preserved)lock(writes)unreadable.Add(path);
+                Warning+=L.Format("Lecture impossible de {0}. Les valeurs par défaut sont utilisées pour cette ouverture.",file)+" ";
+                return fallback;
+            }
         }
         public static void Write(string file, object data) {
-            WriteBytes(Path.Combine(Root, file), Encoding.UTF8.GetBytes(Json.Serialize(data)));
+            var serialized=Json.Serialize(data);
+            if(file=="settings.json"&&Regex.IsMatch(serialized,@"sk-or-v[0-9]+-[A-Za-z0-9_-]{12,}",RegexOptions.IgnoreCase))
+                throw L.Known(new IOException(L.Get("Une clé semble figurer dans un réglage. Utilisez uniquement le champ Nouvelle clé API.")));
+            var bytes=Encoding.UTF8.GetBytes(serialized);
+            if(bytes.Length>4000000||bytes.Length==0)throw new IOException();
+            lock(writes) {
+                if(unreadable.Contains(Path.Combine(Root,file)))throw new IOException();
+                if(file=="settings.json"&&!File.Exists(Path.Combine(Root,"settings.required")))
+                    CreateBytes(Path.Combine(Root,"settings.required"),new byte[]{1});
+                WriteBytes(Path.Combine(Root,file),bytes);
+            }
         }
-        public static void WriteBytes(string file, byte[] bytes) {
-            string tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try {
-                File.WriteAllBytes(tmp, bytes);
-                if (File.Exists(file)) File.Replace(tmp, file, null);
-                else File.Move(tmp, file);
-            } finally { if (File.Exists(tmp)) File.Delete(tmp); }
+        public static void WriteBytes(string file, byte[] bytes) {Commit(file,bytes,true);}
+        public static void CreateBytes(string file, byte[] bytes) {Commit(file,bytes,false);}
+        static void Commit(string file,byte[] bytes,bool replace) {
+            string tmp=file+"."+Guid.NewGuid().ToString("N")+".tmp";
+            lock(writes) {
+                bool created=false;
+                try {
+                    using(var stream=new FileStream(tmp,FileMode.CreateNew,FileAccess.Write,FileShare.None)) {
+                        created=true;
+                        stream.Write(bytes,0,bytes.Length);
+                        stream.Flush(true);
+                    }
+                    if(replace&&File.Exists(file))File.Replace(tmp,file,null);
+                    else File.Move(tmp,file);
+                } finally {
+                    if(created&&File.Exists(tmp))File.Delete(tmp);
+                }
+            }
         }
-        public static void CreateBytes(string file, byte[] bytes) {
-            string tmp = file + "." + Guid.NewGuid().ToString("N") + ".tmp";
-            try {
-                File.WriteAllBytes(tmp, bytes);
-                File.Move(tmp, file);
-            } finally { if (File.Exists(tmp)) File.Delete(tmp); }
-        }
-        static string EnvironmentKey { get { return (Environment.GetEnvironmentVariable(KeyEnvironmentVariable) ?? "").Trim(); } }
+        static string EnvironmentKey { get { return IsTest?TestEnvironmentKey:(Environment.GetEnvironmentVariable(KeyEnvironmentVariable) ?? "").Trim(); } }
         public static bool HasEnvironmentKey { get { return EnvironmentKey.Length > 0; } }
         public static bool HasSavedKey { get { return File.Exists(Path.Combine(Root, "router.dpapi")); } }
         public static bool HasKey { get { return HasEnvironmentKey || HasSavedKey; } }
@@ -104,13 +206,14 @@ namespace Famy {
                 string fromEnvironment = EnvironmentKey;
                 if (fromEnvironment.Length > 0) return fromEnvironment;
                 string path = Path.Combine(Root, "router.dpapi");
+                if (File.Exists(path)&&new FileInfo(path).Length>16384)throw L.Known(new IOException(L.Get("Clé enregistrée illisible")));
                 if (!File.Exists(path)) throw L.Known(new InvalidOperationException(L.Get("Enregistrez une clé OpenRouter dans les paramètres.")));
                 try {
                     var clear = ProtectedData.Unprotect(File.ReadAllBytes(path), null, DataProtectionScope.CurrentUser);
                     try { return Encoding.UTF8.GetString(clear); }
                     finally { Array.Clear(clear,0,clear.Length); }
                 } catch (CryptographicException error) {
-                    throw L.Known(new IOException(L.Format("DPAPI 0x{0} · Clé illisible pour ce compte Windows.",error.HResult.ToString("X8"))));
+                    throw L.Known(new IOException(L.Format("DPAPI 0x{0} · Clé illisible. Reprenez le compte Windows d’origine ou remplacez explicitement la clé.",error.HResult.ToString("X8"))));
                 }
             }
         }
@@ -118,7 +221,7 @@ namespace Famy {
             string path = Path.Combine(Root, "router.dpapi");
             secret = (secret ?? "").Trim();
             if (secret.Length > 0) {
-                if (secret.Length > 500 || secret.Any(char.IsWhiteSpace)) throw L.Known(new IOException(L.Get("Collez une seule clé API, sans espaces internes.")));
+                if (secret.Length > 500 || secret.Any(c=>c<=32||c>=127)) throw L.Known(new IOException(L.Get("Collez une seule clé API, sans espaces internes.")));
                 var clear=Encoding.UTF8.GetBytes(secret);
                 try { WriteBytes(path, ProtectedData.Protect(clear, null, DataProtectionScope.CurrentUser)); }
                 catch(CryptographicException) {throw L.Known(new IOException(L.Get("Windows DPAPI ne peut pas protéger la clé pour ce compte. Ouvrez FAMY AI dans votre session Windows habituelle. La clé enregistrée n’a pas été modifiée.")));}
@@ -130,8 +233,11 @@ namespace Famy {
             using (var algorithm = SHA256.Create()) return Convert.ToBase64String(algorithm.ComputeHash(bytes));
         }
         public static string HashPin(string pin, string salt) {
-            using (var hash = new Rfc2898DeriveBytes(pin, Convert.FromBase64String(salt), 120000))
-                return Convert.ToBase64String(hash.GetBytes(32));
+            using (var hash = new Rfc2898DeriveBytes(pin, Convert.FromBase64String(salt), 120000)) {
+                byte[] derived=hash.GetBytes(32);
+                try{return Convert.ToBase64String(derived);}
+                finally{Array.Clear(derived,0,derived.Length);}
+            }
         }
         public static string Salt() {
             var bytes = new byte[24];
@@ -139,18 +245,68 @@ namespace Famy {
             return Convert.ToBase64String(bytes);
         }
         public static bool OwnFile(string path) {
-            return System.Text.RegularExpressions.Regex.IsMatch(Path.GetFileName(path), @"^FAMY-[a-f0-9]{32}\.(jpg|png)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+            return Regex.IsMatch(Path.GetFileName(path), @"^FAMY-(copy-)?[a-f0-9]{32}\.(jpg|png)$", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
         }
         public static bool Inside(string folder, string file) {
             string prefix = Path.GetFullPath(folder).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             string target = Path.GetFullPath(file).TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar;
             return target.StartsWith(prefix, StringComparison.OrdinalIgnoreCase);
         }
+        public static void CheckFolder(string folder) {
+            try {
+                for(var current=new DirectoryInfo(folder);current!=null;current=current.Parent)
+                    if((File.GetAttributes(current.FullName)&FileAttributes.ReparsePoint)!=0)
+                        throw L.Known(new IOException(L.Get("Utilisez un dossier direct, sans lien ni jonction.")));
+            } catch(FileNotFoundException){throw new DirectoryNotFoundException();}
+        }
+        public static void ValidateFolder(string folder) {
+            CheckFolder(folder);
+            if(Inside(Root,folder)||Inside(Path.Combine(Path.GetDirectoryName(Root),"Application"),folder))throw L.Known(new IOException(L.Get("Choisissez un dossier hors du stockage interne FAMY.")));
+        }
+        public static void CheckExport(string input,string destination) {
+            if(!string.IsNullOrEmpty(input)&&Inside(input,destination))
+                throw L.Known(new IOException(L.Get("Enregistrez hors du dossier des originaux LumaBooth.")));
+            ValidateFolder(Path.GetDirectoryName(destination));
+        }
+        public static void Keep(Photo photo) {
+            CheckFolder(Root);
+            Directory.CreateDirectory(Photos);
+            CheckFolder(Photos);
+            CreateBytes(Path.Combine(Photos,"FAMY-copy-"+Guid.NewGuid().ToString("N")+".jpg"),photo.Bytes);
+        }
         public static void Purge(int days, bool all) {
-            DateTime cutoff = DateTime.UtcNow.AddDays(-days);
-            foreach (string file in Directory.EnumerateFiles(Photos)) {
-                if (OwnFile(file) && (all || days == 0 || File.GetLastWriteTimeUtc(file) < cutoff)) File.Delete(file);
-            }
+            if(!all&&days==0)return;
+            if(days<0||days>365)throw new ArgumentOutOfRangeException();
+            DateTime cutoff=DateTime.UtcNow.AddDays(-days);
+            bool failed=false;
+            try {
+                CheckFolder(Photos);
+                foreach(string file in Directory.EnumerateFiles(Photos)) {
+                    // Older FAMY-<guid> names were also used by exports. Do not guess ownership.
+                    if(!Regex.IsMatch(Path.GetFileName(file),@"\AFAMY-copy-[a-f0-9]{32}\.jpg\z"))continue;
+                    try {
+                        CheckFolder(Photos);
+                        if((File.GetAttributes(file)&FileAttributes.ReparsePoint)!=0){failed=true;continue;}
+                        if(all||File.GetLastWriteTimeUtc(file)<cutoff)File.Delete(file);
+                    } catch(IOException){failed=true;}
+                    catch(UnauthorizedAccessException){failed=true;}
+                }
+            } catch(DirectoryNotFoundException){return;}
+            catch(IOException){failed=true;}
+            catch(UnauthorizedAccessException){failed=true;}
+            if(failed)throw L.Known(new IOException(L.Get("Certaines copies locales n’ont pas pu être purgées.")));
+        }
+        public static List<Style> Catalogue() {
+            try {
+                var styles=Json.Deserialize<List<Style>>(ReadText(Path.Combine(Assets,"modes.json")));
+                if(styles==null||styles.Count!=24||styles.Any(s=>s==null||
+                    new[]{s.id,s.name,s.nameEn,s.summary,s.summaryEn,s.prompt}.Any(string.IsNullOrWhiteSpace)||
+                    !Regex.IsMatch(s.id,@"\A[a-z0-9-]+\z")||s.image!="illustrations/"+s.id+".jpg"||
+                    !new[]{"Enfants","Famille","Soirée","Styles"}.Contains(s.category))||
+                    styles.Select(s=>s.id).Distinct().Count()!=styles.Count||styles.Select(s=>s.prompt).Distinct().Count()!=styles.Count)
+                    throw new InvalidDataException();
+                return styles;
+            } catch(Exception){throw L.Known(new IOException(L.Get("Catalogue invalide.")));}
         }
     }
 
@@ -158,13 +314,43 @@ namespace Famy {
         public static bool Supported(string file) {
             return new[] {".jpg", ".jpeg", ".png"}.Contains(Path.GetExtension(file).ToLowerInvariant());
         }
+        // Reject oversized rasters before asking GDI+ to materialize their pixels.
+        static void CheckRaster(byte[] bytes) {
+            if(bytes==null||bytes.Length<12||bytes.Length>60000000)throw L.Known(new InvalidDataException(L.Get("Photo incomplète.")));
+            int width=0,height=0,end=bytes.Length;
+            Func<int,int> word=i=>bytes[i]*256+bytes[i+1];
+            if(word(0)==0xffd8) {
+                if(word(end-2)!=0xffd9)throw L.Known(new InvalidDataException(L.Get("Fichier JPEG incomplet.")));
+                int pos=2;
+                while(pos+9<=end&&bytes[pos++]==255) {
+                    int marker=bytes[pos++];
+                    if(marker==255){pos--;continue;}
+                    int length=word(pos);
+                    if(length<2||pos+length>end||marker==0xda)break;
+                    if(marker==0xc0||marker==0xc1||marker==0xc2) {
+                        if(length<8)break;
+                        height=word(pos+3);width=word(pos+5);break;
+                    }
+                    pos+=length;
+                }
+            } else if(word(0)==0x8950) {
+                if(end<45||Encoding.ASCII.GetString(bytes,end-8,4)!="IEND"||Encoding.ASCII.GetString(bytes,12,4)!="IHDR")
+                    throw L.Known(new InvalidDataException(L.Get("Fichier PNG incomplet.")));
+                width=(word(16)<<16)|word(18);height=(word(20)<<16)|word(22);
+            } else throw L.Known(new InvalidDataException(L.Get("Le fichier doit contenir une image JPEG ou PNG.")));
+            if(width<=0||height<=0)throw L.Known(new InvalidDataException(L.Get("La photo est corrompue ou illisible.")));
+            if(Math.Max(width,height)>65535)throw L.Known(new InvalidDataException(L.Get("Limite de 65 535 pixels par côté dépassée.")));
+            if((long)width*height>60000000)throw L.Known(new InvalidDataException(L.Get("La photo dépasse 60 mégapixels.")));
+        }
         public static Bitmap BitmapOf(byte[] bytes, int maxEdge = 4096) {
+            CheckRaster(bytes);
             using (var memory = new MemoryStream(bytes, false))
             using (var image = Image.FromStream(memory, true, true)) {
                 if ((long)image.Width * image.Height > 60000000) throw L.Known(new InvalidDataException(L.Get("La photo dépasse 60 mégapixels.")));
                 if (image.PropertyIdList.Contains(0x112)) {
                     var rotations = new[] {0, 0, 4, 2, 6, 5, 1, 7, 3};
-                    int orientation = image.GetPropertyItem(0x112).Value[0];
+                    var tag=image.GetPropertyItem(0x112).Value;
+                    int orientation=tag.Length>0?tag[0]:0;
                     if (orientation < rotations.Length) image.RotateFlip((RotateFlipType)rotations[orientation]);
                 }
                 double scale = Math.Min(1, maxEdge / (double)Math.Max(image.Width, image.Height));
@@ -173,20 +359,22 @@ namespace Famy {
         }
         public static Bitmap Render(Image image, int width, int height, bool crop, bool simulate) {
             var bitmap = new Bitmap(width, height, PixelFormat.Format24bppRgb);
-            using (var graphics = Graphics.FromImage(bitmap))
-            using (var attributes = new ImageAttributes()) {
-                graphics.Clear(Color.White);
-                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                double factor = crop ? Math.Max(width / (double)image.Width, height / (double)image.Height) : Math.Min(width / (double)image.Width, height / (double)image.Height);
-                int w = (int)Math.Round(image.Width * factor), h = (int)Math.Round(image.Height * factor);
-                if (simulate) attributes.SetColorMatrix(new ColorMatrix(new[] {
-                    new[]{.34f,.27f,.24f,0f,0f},new[]{.66f,.55f,.49f,0f,0f},new[]{.13f,.10f,.09f,0f,0f},
-                    new[]{0f,0f,0f,1f,0f},new[]{.025f,.013f,.004f,0f,1f}
-                }));
-                attributes.SetWrapMode(WrapMode.TileFlipXY);
-                graphics.DrawImage(image, new Rectangle((width-w)/2, (height-h)/2, w, h), 0, 0, image.Width, image.Height, GraphicsUnit.Pixel, attributes);
-            }
-            return bitmap;
+            try {
+                using (var graphics = Graphics.FromImage(bitmap))
+                using (var attributes = new ImageAttributes()) {
+                    graphics.Clear(Color.White);
+                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    double factor = crop ? Math.Max(width / (double)image.Width, height / (double)image.Height) : Math.Min(width / (double)image.Width, height / (double)image.Height);
+                    int w = (int)Math.Round(image.Width * factor), h = (int)Math.Round(image.Height * factor);
+                    if (simulate) attributes.SetColorMatrix(new ColorMatrix(new[] {
+                        new[]{.34f,.27f,.24f,0f,0f},new[]{.66f,.55f,.49f,0f,0f},new[]{.13f,.10f,.09f,0f,0f},
+                        new[]{0f,0f,0f,1f,0f},new[]{.025f,.013f,.004f,0f,1f}
+                    }));
+                    attributes.SetWrapMode(WrapMode.TileFlipXY);
+                    graphics.DrawImage(image, new Rectangle((width-w)/2, (height-h)/2, w, h), 0, 0, image.Width, image.Height, GraphicsUnit.Pixel, attributes);
+                }
+                return bitmap;
+            } catch {bitmap.Dispose();throw;}
         }
         public static byte[] Encode(Image image, bool png = false) {
             using (var memory = new MemoryStream()) {
@@ -212,27 +400,18 @@ namespace Famy {
                     if (read == 0) throw new EndOfStreamException();
                     offset += read;
                 }
-                if (bytes.Length < 4) throw L.Known(new InvalidDataException(L.Get("Photo incomplète.")));
-                if (bytes[0] == 255 && bytes[1] == 216 && (bytes[bytes.Length-2] != 255 || bytes[bytes.Length-1] != 217))
-                    throw L.Known(new InvalidDataException(L.Get("Fichier JPEG incomplet.")));
-                if (bytes[0] == 137 && bytes[1] == 80 && (bytes.Length < 20 || Encoding.ASCII.GetString(bytes, bytes.Length-8, 4) != "IEND"))
-                    throw L.Known(new InvalidDataException(L.Get("Fichier PNG incomplet.")));
-                bool png=bytes[0]==137&&bytes[1]==80;
-                bool jpeg=bytes[0]==255&&bytes[1]==216;
-                if(!png&&!jpeg)throw L.Known(new InvalidDataException(L.Get("Le fichier doit contenir une image JPEG ou PNG.")));
                 try {
                     using (var bitmap = BitmapOf(bytes))
-                        return new Photo {Name=info.Name, Bytes=Encode(bitmap),SourceBytes=bytes,SourcePng=png};
+                        return new Photo {Name=info.Name, Bytes=Encode(bitmap),SourceBytes=bytes,SourcePng=bytes[0]==137};
                 } catch(ArgumentException) {throw L.Known(new InvalidDataException(L.Get("La photo est corrompue ou illisible.")));}
             }
         }
-        public static void Export(Photo photo, string destination, bool png) {
-            byte[] data=photo.Bytes;
-            if(photo.SourceBytes!=null&&photo.SourcePng==png) data=photo.SourceBytes;
-            else if(png||(photo.SourceBytes!=null&&photo.SourcePng)) {
-                using(var bitmap=BitmapOf(photo.SourceBytes??photo.Bytes,int.MaxValue))
-                    data=Encode(bitmap,png);
-            }
+        public static void Export(Photo photo, string destination, bool png,bool share=true) {
+            byte[] data;
+            if(!share&&photo.SourceBytes!=null&&photo.SourcePng==png)data=photo.SourceBytes;
+            else if(photo.SourceBytes==null&&!png)data=photo.Bytes;
+            else using(var bitmap=BitmapOf(photo.SourceBytes??photo.Bytes,int.MaxValue))
+                data=Encode(bitmap,png);
             CreatePhotoFile(destination,data);
         }
         static void CreatePhotoFile(string destination,byte[] data) {
@@ -323,7 +502,7 @@ namespace Famy {
             return new RouterError(code+" · "+cause+(nonJson?" "+L.Get("La réponse ne contient pas de JSON lisible."):""),status);
         }
 
-        static async Task<Dictionary<string,object>> Send(string route, string key, object body = null, int timeout = 20, CancellationToken token = default(CancellationToken)) {
+        static async Task<Dictionary<string,object>> Send(string route, string key, object body = null, int timeout = 20, CancellationToken token = default(CancellationToken), Entry attempt=null) {
             using (var cancel = CancellationTokenSource.CreateLinkedTokenSource(token))
             using (var request = new HttpRequestMessage(body == null ? HttpMethod.Get : HttpMethod.Post, route)) {
                 cancel.CancelAfter(TimeSpan.FromSeconds(timeout));
@@ -335,6 +514,8 @@ namespace Famy {
                 request.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("application/json"));
                 if (body != null) request.Content = new StringContent(Local.Json.Serialize(body), Encoding.UTF8, "application/json");
                 HttpResponseMessage response;
+                token.ThrowIfCancellationRequested();
+                if(attempt!=null)attempt.Submitted=true;
                 try { response = await Client.SendAsync(request, cancel.Token).ConfigureAwait(false); }
                 catch (OperationCanceledException) {
                     token.ThrowIfCancellationRequested();
@@ -347,6 +528,13 @@ namespace Famy {
                     try { payload = Local.Json.Deserialize<Dictionary<string,object>>(await response.Content.ReadAsStringAsync().ConfigureAwait(false)); }
                     catch (ArgumentException) {}
                     catch (InvalidOperationException) {}
+                    if(attempt!=null) {
+                        var id=At(payload,"id") as string;
+                        if(string.IsNullOrEmpty(id)&&response.Headers.Contains("X-Generation-Id"))
+                            id=response.Headers.GetValues("X-Generation-Id").FirstOrDefault();
+                        if(id!=null&&Regex.IsMatch(id,@"\A[a-zA-Z0-9._-]{1,160}\z")&&id!=key&&!id.StartsWith("sk-",StringComparison.OrdinalIgnoreCase))
+                            attempt.GenerationId=id;
+                    }
                     object error = At(payload,"error");
                     if (!response.IsSuccessStatusCode || error != null) {
                         int code;
@@ -383,7 +571,9 @@ namespace Famy {
         }
         static async Task<List<Model>> ChatModels(string key,CancellationToken cancel) {
             var data = await Send("models?input_modalities=image&output_modalities=image&endpoints=%2Fapi%2Fv1%2Fchat%2Fcompletions",key,null,20,cancel);
-            return Items(At(data,"data")).Where(item => Items(At(At(item,"architecture"),"input_modalities")).Contains("image") &&
+            return Items(At(data,"data")).Where(item =>
+                (At(item,"endpoints")==null||Items(At(item,"endpoints")).Contains("/api/v1/chat/completions"))&&
+                Items(At(At(item,"architecture"),"input_modalities")).Contains("image") &&
                 Items(At(At(item,"architecture"),"output_modalities")).Contains("image"))
                 .Select(item => new Model {Id=Convert.ToString(At(item,"id")), Name=Convert.ToString(At(item,"name")),
                     Text=Items(At(At(item,"architecture"),"output_modalities")).Contains("text")})
@@ -391,14 +581,44 @@ namespace Famy {
         }
         static async Task<List<Model>> ImageModels(string key,CancellationToken cancel) {
             var data = await Send("images/models",key,null,20,cancel);
-            return Items(At(data,"data")).Where(item=>{
-                var references=At(At(item,"supported_parameters"),"input_references");
-                return references!=null&&(Amount(At(references,"min"))??0)<=1&&(Amount(At(references,"max"))??1)>=1;
-            }).Select(item=>{
-                var format=At(At(item,"supported_parameters"),"output_format");
-                return new Model {Id=Convert.ToString(At(item,"id")),Name=Convert.ToString(At(item,"name")),ImagesApi=true,
-                    PngOutput=Items(At(format,"values")).Contains("png")||Items(format).Contains("png")};
-            }).ToList();
+            return Items(At(data,"data")).Where(OneReference)
+                .Select(item=>new Model {Id=Convert.ToString(At(item,"id")),Name=Convert.ToString(At(item,"name")),ImagesApi=true}).ToList();
+        }
+        static bool OneReference(object endpoint) {
+            var parameters=At(endpoint,"supported_parameters");
+            var references=At(parameters,"input_references");
+            var formats=At(parameters,"output_format");
+            var values=Items(At(formats,"values")??formats);
+            return references!=null&&Amount(At(references,"min"))<=1&&Amount(At(references,"max"))>=1&&
+                (formats==null||values.Contains("png")||values.Contains("jpeg"));
+        }
+        public static bool ModelId(string id) {
+            return id!=null&&Regex.IsMatch(id,@"\A[a-zA-Z0-9][a-zA-Z0-9._-]*/[a-zA-Z0-9][a-zA-Z0-9._:-]*\z");
+        }
+        static async Task<string> CheckEndpoint(Model model,string provider,string key,CancellationToken cancel) {
+            var path=(model.ImagesApi?"images/models/":"models/")+model.Id+"/endpoints";
+            var data=await Send(path,key,null,20,cancel).ConfigureAwait(false);
+            var record=model.ImagesApi?data:At(data,"data");
+            var matching=Items(At(record,"endpoints")).Where(e=>string.Equals(provider,
+                At(e,model.ImagesApi?"provider_tag":"tag") as string,StringComparison.OrdinalIgnoreCase)).ToArray();
+            if(model.ImagesApi)matching=matching.Where(OneReference).ToArray();
+            else {
+                var architecture=At(record,"architecture");
+                if(!Items(At(architecture,"input_modalities")).Contains("image")||
+                    (model.Text&&!Items(At(architecture,"output_modalities")).Contains("text"))||
+                    !Items(At(architecture,"output_modalities")).Contains("image"))matching=new object[0];
+            }
+            if(!object.Equals(At(record,"id"),model.Id)||matching.Length==0)throw new RouterError(L.Get("Modèle incompatible avec ce fournisseur. Vérifiez le modèle et le provider_tag."));
+            if(!model.ImagesApi)return null;
+            var formats=At(At(matching[0],"supported_parameters"),"output_format");
+            return formats==null?null:Items(At(formats,"values")??formats).Contains("png")?"png":"jpeg";
+        }
+        public static async Task<decimal?> LookupCost(string id,string key,CancellationToken token) {
+            try {
+                var generation=await Send("generation?id="+Uri.EscapeDataString(id),key,null,4,token).ConfigureAwait(false);
+                var cost=Amount(At(At(generation,"data"),"total_cost"));
+                return cost<0?null:cost;
+            } catch(Exception){return null;}
         }
         public static async Task<List<Model>> Models(string key,CancellationToken cancel=default(CancellationToken)) {
             var chat=ChatModels(key,cancel);
@@ -410,10 +630,14 @@ namespace Famy {
             var entries = new List<Model>();
             if(images.Status==TaskStatus.RanToCompletion)entries.AddRange(images.Result);
             if(chat.Status==TaskStatus.RanToCompletion)entries.AddRange(chat.Result);
-            return entries.Where(model=>!string.IsNullOrEmpty(model.Id)).GroupBy(model=>model.Id).Select(group=>group.First())
+            return entries.Where(model=>ModelId(model.Id)&&!string.IsNullOrWhiteSpace(model.Name)).GroupBy(model=>model.Id).Select(group=>group.First())
                 .OrderBy(model=>model.Name).ToList();
         }
         public static async Task<Photo> Edit(Photo photo, string prompt, string key, string provider, Model model, Entry entry, CancellationToken token = default(CancellationToken), bool requireZdr = true) {
+            if(!Local.ValidProvider(provider)||model==null||!ModelId(model.Id)||string.IsNullOrWhiteSpace(prompt)||
+                string.IsNullOrWhiteSpace(key)||photo==null||photo.Bytes==null||photo.Bytes.Length==0)
+                throw new RouterError(L.Get("Vérifiez la clé, le fournisseur et le modèle."));
+            var format=await CheckEndpoint(model,provider,key,token).ConfigureAwait(false);
             var source = new {type="image_url",image_url=new {url="data:image/jpeg;base64,"+Convert.ToBase64String(photo.Bytes)}};
             var routing = new {only=new[]{provider},allow_fallbacks=false,zdr=requireZdr,data_collection="deny"};
             Dictionary<string,object> data;
@@ -421,15 +645,15 @@ namespace Famy {
             if(model.ImagesApi) {
                 var arguments=new Dictionary<string,object> {{"model",model.Id},{"prompt",prompt},{"input_references",new[]{source}},
                     {"response_format","b64_json"},{"provider",routing}};
-                if(model.PngOutput)arguments["output_format"]="png";
-                data=await Send("images",key,arguments,150,token).ConfigureAwait(false);
+                if(format!=null)arguments["output_format"]=format;
+                data=await Send("images",key,arguments,150,token,entry).ConfigureAwait(false);
                 encoded=Convert.ToString(At(Items(At(data,"data")).FirstOrDefault(),"b64_json"));
             } else {
                 data = await Send("chat/completions", key, new {
                     model=model.Id, modalities=model.Text ? new[]{"image","text"} : new[]{"image"},
                     messages=new[]{new {role="user",content=new object[]{new {type="text",text=prompt},source}}},
-                    usage=new {include=true},provider=routing
-                },150,token).ConfigureAwait(false);
+                    provider=routing
+                },150,token,entry).ConfigureAwait(false);
                 object message = At(Items(At(data,"choices")).FirstOrDefault(),"message");
                 object image = Items(At(message,"images")).FirstOrDefault();
                 string url = Convert.ToString(At(At(image,"image_url"),"url"));
@@ -437,16 +661,10 @@ namespace Famy {
                 encoded = comma>=0&&url.StartsWith("data:image/")&&url.Substring(0,comma).EndsWith(";base64") ? url.Substring(comma+1) : "";
             }
             entry.Cost = Amount(At(At(data,"usage"),"cost"));
-            string id = Convert.ToString(At(data,"id"));
-            if (!entry.Cost.HasValue && id.Length > 0) {
-                try {
-                    var generation = await Send("generation?id="+Uri.EscapeDataString(id),key,null,4,token).ConfigureAwait(false);
-                    entry.Cost = Amount(At(At(generation,"data"),"total_cost"));
-                } catch (IOException) {}
-            }
+            if(entry.Cost<0)entry.Cost=null;
             if (encoded.Length==0 || encoded.Length>65000000)
                 throw L.Known(new IOException(L.Get("Le fournisseur n’a renvoyé aucune image exploitable.")));
-            token.ThrowIfCancellationRequested();
+            // Once the response body has arrived, a late cancellation must not discard its image.
             try {
                 var bytes=Convert.FromBase64String(encoded);
                 using (var bitmap = Pictures.BitmapOf(bytes)) {
@@ -454,7 +672,8 @@ namespace Famy {
                     bool jpg=bytes.Length>4&&bytes[0]==255&&bytes[1]==216;
                     return new Photo {Name=L.Get("Portrait transformé"),Bytes=Pictures.Encode(bitmap),SourceBytes=png||jpg?bytes:null,SourcePng=png};
                 }
-            } catch (ArgumentException) { throw L.Known(new IOException(L.Get("L’image renvoyée par le fournisseur est illisible."))); }
+            } catch (InvalidDataException) { throw L.Known(new IOException(L.Get("L’image renvoyée par le fournisseur est illisible."))); }
+            catch (ArgumentException) { throw L.Known(new IOException(L.Get("L’image renvoyée par le fournisseur est illisible."))); }
             catch (FormatException) { throw L.Known(new IOException(L.Get("L’image renvoyée par le fournisseur est illisible."))); }
         }
     }
