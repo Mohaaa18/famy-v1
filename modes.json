@@ -1,0 +1,242 @@
+[
+  {
+    "id": "coloriage",
+    "name": "Page à colorier",
+    "nameEn": "Colouring Page",
+    "category": "Enfants",
+    "summary": "Des contours nets, prêts à colorier.",
+    "summaryEn": "Crisp outlines, ready to colour in.",
+    "image": "illustrations/coloriage.jpg",
+    "prompt": "Redraw the people as clean black ink line art on pure white paper. Use confident closed outlines, generous blank areas for crayons and a simple background. No grayscale shading or solid black blocks. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "astronaute",
+    "name": "Futur astronaute",
+    "nameEn": "Future Astronaut",
+    "category": "Enfants",
+    "summary": "Une mission sur la Lune.",
+    "summaryEn": "A mission on the Moon.",
+    "image": "illustrations/astronaute.jpg",
+    "prompt": "Put the subjects in realistic, child-sized space suits on a moonwalk. Keep faces unobscured behind clear visors. Include lunar dust, crisp sunlight and Earth prominently in the dark sky. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "medecin",
+    "name": "Futur médecin",
+    "nameEn": "Future Doctor",
+    "category": "Enfants",
+    "summary": "Blouse blanche et stéthoscope.",
+    "summaryEn": "A white coat and a stethoscope.",
+    "image": "illustrations/medecin.jpg",
+    "prompt": "Dress the subjects in neatly fitted white doctor coats with stethoscopes in a bright, friendly hospital consultation room. Keep the scene reassuring and avoid patients, procedures or blood. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "pilote",
+    "name": "Futur pilote",
+    "nameEn": "Future Pilot",
+    "category": "Enfants",
+    "summary": "Aux commandes d’un avion de ligne.",
+    "summaryEn": "At the controls of a passenger jet.",
+    "image": "illustrations/pilote.jpg",
+    "prompt": "Style the subjects as airline pilots in age-appropriate uniforms inside a convincing passenger jet cockpit. Use soft daylight through the windscreen, realistic instruments and visible faces. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "pompier",
+    "name": "Futur pompier",
+    "nameEn": "Future Firefighter",
+    "category": "Enfants",
+    "summary": "En tenue devant un camion rouge.",
+    "summaryEn": "In uniform in front of a red fire engine.",
+    "image": "illustrations/pompier.jpg",
+    "prompt": "Place the subjects in child-sized firefighter turnout gear and helmets in front of a red fire engine. Use clean daytime light and a safe station setting with no flames, smoke or rescue scene. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "prince",
+    "name": "Prince et Princesse",
+    "nameEn": "Prince and Princess",
+    "category": "Enfants",
+    "summary": "Une couronne et un portrait au palais.",
+    "summaryEn": "A crown and a palace portrait.",
+    "image": "illustrations/prince.jpg",
+    "prompt": "Create a professional photorealistic royal portrait in a refined, believable palace interior. Follow the selected royal role for the tailoring and palace setting. Use elegant, age-appropriate garments with real fabric texture, a realistically sized crown or tiara, and understated jewelry or other period-appropriate accessories. Keep faces unobscured. Use soft photographic lighting, lifelike skin and anatomically natural poses. Match each subject to the supplied photograph and preserve recognizable facial features, skin tone, apparent age, build, relative height and the exact number of people. Keep every child visibly the same age with natural child proportions, dressed in properly fitted royal clothes. Deliver one sharp real-camera photograph, without illustration, cartoon styling, fantasy effects, logos or watermarks."
+  },
+  {
+    "id": "footballeur",
+    "name": "Footballeur",
+    "nameEn": "Football Player",
+    "category": "Enfants",
+    "summary": "Un portrait de football au stade.",
+    "summaryEn": "A football portrait at the stadium.",
+    "image": "illustrations/footballeur.jpg",
+    "prompt": "Create a professional, photorealistic association football portrait on a real stadium pitch with green grass, field markings and stands visible in the background. Dress each subject in a well-fitted realistic football kit with jersey, shorts and appropriate boots, without branding. Include a regulation-style soccer ball held or resting naturally by a foot. Use a relaxed athletic pose, realistic stadium or daylight illumination, natural skin texture and crisp photographic detail. Preserve each subject's recognizable face, apparent age, skin tone, build and distinctive physical characteristics from the source photo. Keep the same people and natural relative heights. Every child must remain visibly the same age with natural child proportions and an appropriately sized kit. Deliver a single real-camera photograph with no illustration, stylization, lettering or watermarks."
+  },
+  {
+    "id": "enseignant",
+    "name": "Enseignant",
+    "nameEn": "Teacher",
+    "category": "Enfants",
+    "summary": "Un portrait dans une salle de classe.",
+    "summaryEn": "A portrait in the classroom.",
+    "image": "illustrations/enseignant.jpg",
+    "prompt": "Create a professional photorealistic teacher portrait in a plausible classroom with a board, books and everyday teaching materials. Dress the subjects in neat, age-appropriate professional clothing. Use a natural, welcoming pose beside the desk or board, relaxed hands and soft window light with realistic tones and detail. Preserve each subject's recognizable face, skin tone, apparent age, body build and the exact number of people in the reference photo. A child should look like the same child dressed for the role, with natural child proportions and well-fitted clothing. Produce a single real-camera photograph with natural skin texture and clean composition, without illustration, cartoon effects, added people, prominent lettering or watermarks."
+  },
+  {
+    "id": "cuisiniere",
+    "name": "Cuisinière",
+    "nameEn": "Chef",
+    "category": "Enfants",
+    "summary": "En toque et tablier dans une cuisine professionnelle.",
+    "summaryEn": "A chef’s hat and apron in a professional kitchen.",
+    "image": "illustrations/cuisiniere.jpg",
+    "prompt": "Create a professional photorealistic chef portrait in a bright, believable professional kitchen with clean worktops. Dress the subjects in an appropriately fitted chef jacket, chef's toque and apron. Include plausible utensils and fresh ingredients, arranged naturally at the workstation. Use a relaxed and anatomically credible pose, with natural interaction with a safe utensil or the ingredients and soft professional photographic lighting. Preserve each subject's recognizable face, skin tone, apparent age, body proportions and the exact number of people in the source photo. Keep every child the same age with natural child proportions and child-sized chef clothing. Deliver a single sharp real-camera photograph with true-to-life textures, without illustration, cartoon styling, added people, logos or watermarks."
+  },
+  {
+    "id": "enfant",
+    "name": "Toi et toi enfant",
+    "nameEn": "You and Your Younger Self",
+    "category": "Famille",
+    "summary": "Un portrait avec son double à 6 ans.",
+    "summaryEn": "A portrait alongside your six-year-old self.",
+    "image": "illustrations/enfant.jpg",
+    "prompt": "Place one plausible six-year-old version of each adult beside that adult, preserving recognizable family likeness, complexion, and characteristic eyes. Preserve any non-adult subjects unchanged. Add exactly one child counterpart per adult, with natural child proportions, never a shrunken adult. Stage a believable affectionate studio portrait. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "avenir",
+    "name": "Dans 50 ans",
+    "nameEn": "In 50 Years",
+    "category": "Famille",
+    "summary": "Des visages familiers, 50 ans plus tard.",
+    "summaryEn": "Familiar faces, 50 years later.",
+    "image": "illustrations/avenir.jpg",
+    "prompt": "Age every subject by roughly 50 years. Keep facial geometry, complexion and recognizable expressions. Apply realistic age-related changes in skin, hair and posture while retaining dignified natural proportions and original group size. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "noel",
+    "name": "Noël magique",
+    "nameEn": "Christmas Magic",
+    "category": "Famille",
+    "summary": "Neige, sapin et lumières chaleureuses.",
+    "summaryEn": "Snow, a Christmas tree and warm lights.",
+    "image": "illustrations/noel.jpg",
+    "prompt": "Create a festive portrait with winter clothing, a decorated fir, falling snow outside and warm fairy lights. Use flattering amber light and coherent depths; keep the exact group. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "gatsby",
+    "name": "Années folles",
+    "nameEn": "Roaring Twenties",
+    "category": "Soirée",
+    "summary": "Une soirée Art déco en 1920.",
+    "summaryEn": "An Art Deco party in 1920.",
+    "image": "illustrations/gatsby.jpg",
+    "prompt": "Restyle the group as elegant guests at an original 1920s Gatsby-era gathering. Use period tuxedos or beaded outfits, sculpted hair and a refined Art Deco ballroom. Keep the background free of additional people. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "tapis",
+    "name": "Tapis rouge",
+    "nameEn": "Red Carpet",
+    "category": "Soirée",
+    "summary": "Une arrivée sous les flashs.",
+    "summaryEn": "An arrival amid camera flashes.",
+    "image": "illustrations/tapis.jpg",
+    "prompt": "Pose the people on a red carpet in tailored eveningwear and camera-flash lighting. Include velvet ropes and an unbranded backdrop; no crowds or added people. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "magazine",
+    "name": "Magazine",
+    "nameEn": "Magazine",
+    "category": "Soirée",
+    "summary": "Une couverture de mode éditoriale.",
+    "summaryEn": "An editorial fashion cover.",
+    "image": "illustrations/magazine.jpg",
+    "prompt": "Design a polished editorial fashion cover with studio lighting and confident pose. Use exclusively the short original masthead “PORTRAIT” as permitted display text, with reserved negative space and no invented copy, branding or price labels. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "paris",
+    "name": "Paris la nuit",
+    "nameEn": "Paris at Night",
+    "category": "Soirée",
+    "summary": "Un portrait devant la tour Eiffel illuminée.",
+    "summaryEn": "A portrait in front of the illuminated Eiffel Tower.",
+    "image": "illustrations/paris.jpg",
+    "prompt": "Place the group at a Paris overlook at blue hour with the illuminated Eiffel Tower visible. Use restrained warm street light, elegant styling and a naturally integrated perspective. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "retro",
+    "name": "Années 90",
+    "nameEn": "The ’90s",
+    "category": "Soirée",
+    "summary": "Looks rétro et grain argentique.",
+    "summaryEn": "Retro looks and film grain.",
+    "image": "illustrations/retro.jpg",
+    "prompt": "Restyle the group with 1990s denim, color-block clothing and believable period accessories. Use a mild on-camera flash, contemporary-to-the-era colors and fine analog film grain without dates or lettering. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "figurine",
+    "name": "Figurine en boîte",
+    "nameEn": "Boxed Action Figure",
+    "category": "Styles",
+    "summary": "Une figurine de collection sous blister.",
+    "summaryEn": "A collectable figure in blister packaging.",
+    "image": "illustrations/figurine.jpg",
+    "prompt": "Turn every subject into a recognizable collectible toy, displayed together in original realistic blister packaging. One figure per subject; retain visible faces, signature complexion in painted material, hair shape and relative age through toy proportions. Use realistic product photography and no branding. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "animation",
+    "name": "Film d’animation",
+    "nameEn": "Animated Film",
+    "category": "Styles",
+    "summary": "Un portrait de film d’animation 3D.",
+    "summaryEn": "A 3D animated film portrait.",
+    "image": "illustrations/animation.jpg",
+    "prompt": "Render the subjects as original high-end 3D animated feature characters. Use expressive but recognizable facial shapes, subtle material texture and cinematic lighting. Avoid referencing any existing franchise. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "anime",
+    "name": "Anime",
+    "nameEn": "Anime",
+    "category": "Styles",
+    "summary": "Une illustration de dessin animé japonais.",
+    "summaryEn": "A Japanese animation-style illustration.",
+    "image": "illustrations/anime.jpg",
+    "prompt": "Illustrate the exact group as original Japanese animation characters, with clean expressive lines, cel shading and a detailed hand-painted background. Keep distinctive facial and physical features recognizable. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "heros",
+    "name": "Super-héros",
+    "nameEn": "Superhero",
+    "category": "Styles",
+    "summary": "Une cape et un costume original.",
+    "summaryEn": "A cape and an original costume.",
+    "image": "illustrations/heros.jpg",
+    "prompt": "Design original heroic costumes, capes and a cinematic skyline. Keep faces uncovered, bodies anatomically natural, and the scene nonviolent. Do not copy any franchise emblems or costumes. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "tableau",
+    "name": "Tableau de musée",
+    "nameEn": "Museum Painting",
+    "category": "Styles",
+    "summary": "Une peinture à l’huile classique.",
+    "summaryEn": "A classic oil painting.",
+    "image": "illustrations/tableau.jpg",
+    "prompt": "Paint the subjects as a classical museum oil portrait, with measured brush texture, layered glazes and sculptural chiaroscuro. Maintain likeness, original complexion and believable anatomy. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "comics",
+    "name": "Bande dessinée",
+    "nameEn": "Comic Book",
+    "category": "Styles",
+    "summary": "Des aplats vifs et des trames imprimées.",
+    "summaryEn": "Bold flat colours and halftone dots.",
+    "image": "illustrations/comics.jpg",
+    "prompt": "Redraw the scene as a striking single-panel comic illustration. Use bold black ink, vivid flat colors, visible printed halftones and clear facial silhouettes. Avoid captions or speech balloons. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  },
+  {
+    "id": "marbre",
+    "name": "Statue de marbre",
+    "nameEn": "Marble Statue",
+    "category": "Styles",
+    "summary": "Une sculpture en marbre blanc.",
+    "summaryEn": "A sculpture in white marble.",
+    "image": "illustrations/marbre.jpg",
+    "prompt": "Sculpt the subjects as a single museum group in white marble, one figure per subject. Preserve recognition through facial geometry, carved hair and individual proportions. The white stone intentionally replaces skin color. Include subtle veining, dressed stone and gentle gallery light. Use the supplied photo as the identity reference. Unless explicitly changed above, preserve each person's facial features, complexion, physical characteristics, apparent age and the exact number of subjects. Match subjects one to one and keep each person's recognizable expression, eye shape, hairline, and distinctive facial details wherever the requested medium allows. Keep the original grouping and relative heights unless the style explicitly requires a change. Do not add bystanders. Keep anatomically credible faces and hands. Provide a single sharp, print-ready composition with breathing room near crop edges and no unintended lettering, logos or watermarks. Keep clothing and presentation age-appropriate."
+  }
+]
